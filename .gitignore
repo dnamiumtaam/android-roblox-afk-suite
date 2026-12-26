@@ -1,0 +1,24 @@
+# Build outputs
+.build/
+build/
+dist/
+*.class
+*.dex
+*.jar
+*.apk
+*.zip
+*.idsig
+
+# Keystores & local secrets
+*.keystore
+*.jks
+*.p12
+*.pem
+*.conf.local
+.env
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*~

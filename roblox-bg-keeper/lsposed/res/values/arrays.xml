@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="xposed_scope">
+        <item>com.roblox.client</item>
+        <item>com.roblox.clien2</item>
+        <item>com.roblox.clien3</item>
+        <item>com.roblox.clien4</item>
+        <item>com.roblox.client.vnggames</item>
+        <item>com.roblox.client.vnggametnn</item>
+        <item>com.roblox.client1</item>
+        <item>com.roblox.client2</item>
+        <item>com.roblox.client3</item>
+        <item>com.roblox.client4</item>
+        <item>com.roblox.clienb</item>
+        <item>com.roblox.clienc</item>
+        <item>com.roblox.cliend</item>
+    </string-array>
+</resources>

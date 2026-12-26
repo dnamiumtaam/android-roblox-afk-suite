@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Roblox BG Keeper</title>
+<style>
+  :root {
+    --bg: #0b101b;
+    --card: #131b2e;
+    --card-border: #1f2d4a;
+    --accent: #10b981;
+    --accent-dim: rgba(16, 185, 129, 0.16);
+    --danger: #ef4444;
+    --warn: #f59e0b;
+    --blue: #3b82f6;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --input-bg: #0d1424;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    padding: 16px 14px 36px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 14px;
+    line-height: 1.45;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 14px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .logo {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, #10b981, #059669);
+    display: grid;
+    grid-template-columns: repeat(2, 9px);
+    grid-template-rows: repeat(2, 9px);
+    gap: 4px;
+    place-content: center;
+    box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+  }
+  .logo span {
+    display: block;
+    width: 9px;
+    height: 9px;
+    border: 2px solid #06281e;
+    border-radius: 2px;
+    background: #ecfdf5;
+  }
+  .title-wrap h1 {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+  }
+  .title-wrap p {
+    margin: 1px 0 0;
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+    margin-bottom: 14px;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: var(--card);
+    border: 1px solid var(--card-border);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .badge.ok { border-color: rgba(16, 185, 129, 0.45); color: #6ee7b7; background: rgba(16, 185, 129, 0.1); }
+  .badge.ok .dot { background: #10b981; box-shadow: 0 0 8px #10b981; }
+  .badge.warn { border-color: rgba(245, 158, 11, 0.45); color: #fcd34d; background: rgba(245, 158, 11, 0.1); }
+  .badge.warn .dot { background: #f59e0b; }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 9px;
+    margin-bottom: 14px;
+  }
+  .stat-box {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 13px;
+    padding: 11px 12px;
+  }
+  .stat-label {
+    font-size: 11px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+  }
+  .stat-val {
+    font-size: 16px;
+    font-weight: 700;
+    margin-top: 3px;
+  }
+  .stat-sub {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .bar-bg {
+    height: 5px;
+    background: #0a0f1a;
+    border-radius: 4px;
+    margin-top: 6px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    background: var(--accent);
+    width: 0%;
+    transition: width 0.3s ease;
+  }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--card-border);
+    border-radius: 15px;
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+  .card-title {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 14.5px;
+    font-weight: 700;
+    margin: 0 0 12px;
+    color: #e2e8f0;
+  }
+  .field { margin-bottom: 11px; }
+  .field label {
+    display: block;
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 5px;
+    font-weight: 500;
+  }
+  .input-row {
+    display: flex;
+    gap: 7px;
+  }
+  input[type="text"], input[type="password"], input[type="number"], select {
+    width: 100%;
+    background: var(--input-bg);
+    border: 1px solid var(--card-border);
+    color: var(--text);
+    padding: 10px 11px;
+    border-radius: 10px;
+    font-size: 13.5px;
+    outline: none;
+  }
+  input:focus, select:focus {
+    border-color: var(--accent);
+  }
+  .row-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 9px;
+  }
+  .row-3 {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr;
+    gap: 8px;
+  }
+
+  .switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+  }
+  .switch-row:last-child { border-bottom: none; }
+  .sw-info { padding-right: 10px; }
+  .sw-title { font-size: 13.5px; font-weight: 600; }
+  .sw-desc { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+
+  .toggle {
+    position: relative;
+    width: 44px;
+    height: 24px;
+    flex-shrink: 0;
+  }
+  .toggle input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute;
+    inset: 0;
+    background: #24324f;
+    border-radius: 24px;
+    transition: 0.2s;
+  }
+  .slider:before {
+    content: "";
+    position: absolute;
+    height: 18px;
+    width: 18px;
+    left: 3px;
+    bottom: 3px;
+    background: white;
+    border-radius: 50%;
+    transition: 0.2s;
+  }
+  .toggle input:checked + .slider { background: var(--accent); }
+  .toggle input:checked + .slider:before { transform: translateX(20px); }
+
+  .btn {
+    border: none;
+    border-radius: 10px;
+    padding: 11px 13px;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    transition: opacity 0.15s, transform 0.1s;
+  }
+  .btn:active { transform: scale(0.98); opacity: 0.9; }
+  .btn-primary { background: linear-gradient(135deg, #10b981, #059669); }
+  .btn-blue { background: linear-gradient(135deg, #3b82f6, #2563eb); }
+  .btn-danger { background: linear-gradient(135deg, #ef4444, #dc2626); }
+  .btn-ghost {
+    background: #1b2742;
+    border: 1px solid #2b3d63;
+    color: #cbd5e1;
+    font-weight: 600;
+  }
+  .btn-sm {
+    padding: 6px 10px;
+    font-size: 11.5px;
+    width: auto;
+    border-radius: 8px;
+  }
+  .btn-group {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 9px;
+    margin-top: 10px;
+  }
+  .proc-box {
+    margin-top: 8px;
+    padding: 9px 10px;
+    background: #0a0f1c;
+    border: 1px solid #1c2942;
+    border-radius: 9px;
+    font-family: monospace;
+    font-size: 11.5px;
+    color: #6ee7b7;
+    white-space: pre-wrap;
+    display: none;
+  }
+  .log-box {
+    background: #080d17;
+    border: 1px solid #1b2842;
+    border-radius: 10px;
+    padding: 10px;
+    height: 155px;
+    overflow-y: auto;
+    font-family: monospace;
+    font-size: 11.5px;
+    color: #cbd5e1;
+  }
+  .log-line { margin-bottom: 4px; word-break: break-word; }
+  .log-line.err { color: #fca5a5; }
+  .log-line.ok { color: #6ee7b7; }
+  .toast-msg {
+    position: fixed;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    background: #10b981;
+    color: #042419;
+    font-weight: 700;
+    padding: 8px 16px;
+    border-radius: 999px;
+    font-size: 12.5px;
+    box-shadow: 0 6px 20px rgba(0,0,0,0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s;
+    z-index: 99;
+  }
+  .toast-msg.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div class="brand">
+    <div class="logo"><span></span><span></span><span></span><span></span></div>
+    <div class="title-wrap">
+      <h1>Roblox BG Keeper</h1>
+      <p id="devHeader">Đang tải thông tin thiết bị...</p>
+    </div>
+  </div>
+</div>
+
+<div class="badges">
+  <div id="lsposedBadge" class="badge warn">
+    <span class="dot"></span>
+    <span id="lsposedText">LSPosed: Kiểm tra...</span>
+  </div>
+  <div id="svcBadge" class="badge">
+    <span class="dot"></span>
+    <span id="svcText">Telegram: Đang dừng</span>
+  </div>
+  <div id="hookBadge" class="badge">
+    <span class="dot"></span>
+    <span id="hookText">Cửa sổ Roblox: 0 tab</span>
+  </div>
+</div>
+
+<div style="margin-bottom:12px;">
+  <button class="btn btn-ghost" type="button" onclick="runDiag()" style="border-color:#10b981;color:#6ee7b7;">🔍 Kiểm tra &amp; Chẩn đoán toàn bộ lỗi (Root / LSPosed / Bot)</button>
+  <div id="diagBox" class="proc-box" style="color:#e2e8f0;line-height:1.55;"></div>
+</div>
+
+<div class="grid-2">
+  <div class="stat-box">
+    <div class="stat-label">Pin &amp; Nhiệt độ</div>
+    <div class="stat-val" id="stBatt">--%</div>
+    <div class="stat-sub" id="stTemp">Pin: --°C • CPU: --°C</div>
+    <div class="bar-bg"><div class="bar-fill" id="barBatt"></div></div>
+  </div>
+  <div class="stat-box">
+    <div class="stat-label">Bộ nhớ RAM</div>
+    <div class="stat-val" id="stRam">-- / -- MB</div>
+    <div class="stat-sub" id="stStorage">Trống ROM: -- GB</div>
+    <div class="bar-bg"><div class="bar-fill" id="barRam"></div></div>
+  </div>
+  <div class="stat-box">
+    <div class="stat-label">Hệ thống &amp; Mạng</div>
+    <div class="stat-val" id="stUptime">--</div>
+    <div class="stat-sub" id="stIp">IP: --</div>
+  </div>
+  <div class="stat-box">
+    <div class="stat-label">Tab Roblox</div>
+    <div class="stat-val" id="stClones">-- bản</div>
+    <div class="stat-sub">
+      <a href="javascript:void(0)" onclick="scanRootProcs()" style="color:#38bdf8;text-decoration:none;font-weight:600;">↻ Quét tiến trình Root</a>
+    </div>
+  </div>
+</div>
+
+<div id="procDetailBox" class="proc-box"></div>
+
+<!-- CARD 0: QUICK LAUNCH BLOX FRUITS -->
+<div class="card" style="margin-top:12px;">
+  <div class="card-title">
+    <span>🍈 Ra lệnh Mở Roblox &amp; Tự vào Blox Fruits</span>
+    <span style="font-size:11px;color:var(--accent);">Root 1 chạm</span>
+  </div>
+
+  <div class="field">
+    <label>Chọn chế độ / Sea Blox Fruits muốn tự động vào</label>
+    <select id="bfTargetSelect">
+      <option value="2753915549">🍈 Blox Fruits — Chính / Sea 1 (ID: 2753915549 — Tự về Sea hiện tại)</option>
+      <option value="4442272183">🌊 Blox Fruits — Sea 2 (ID: 4442272183)</option>
+      <option value="7449423635">🌋 Blox Fruits — Sea 3 (ID: 7449423635)</option>
+      <option value="vip">🔗 Dùng PlaceID / Link VIP mặc định bên dưới</option>
+    </select>
+  </div>
+
+  <div class="switch-row" style="margin-bottom:10px;">
+    <div class="sw-info">
+      <div class="sw-title">🪟 Tự thu nhỏ thành cửa sổ nổi trên Home</div>
+      <div class="sw-desc">Tự về màn hình chính và xếp các bản Roblox (1–4) thành lưới cửa sổ nổi 2×2 gọn gàng</div>
+    </div>
+    <label class="toggle">
+      <input type="checkbox" id="autoFreeformHome" checked onchange="saveCfg(false)">
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <button class="btn btn-primary" type="button" onclick="launchBf('open', 'all')">🚀 Mở Tất Cả Roblox → Tự vào Blox Fruits</button>
+
+  <div id="bfTabButtons" class="btn-group" style="margin-top:9px;"></div>
+
+  <div class="btn-group" style="margin-top:9px;">
+    <button class="btn btn-ghost" type="button" onclick="launchBf('float', 'all')">🪟 Thu nhỏ ra Home (2×2)</button>
+    <button class="btn btn-blue" type="button" onclick="launchBf('restart', 'all')">🔄 Restart All → Blox Fruits</button>
+  </div>
+  <div style="margin-top:9px;">
+    <button class="btn btn-danger" type="button" onclick="launchBf('stop', 'all')">🛑 Tắt Tất Cả Roblox</button>
+  </div>
+</div>
+
+<!-- CARD 1: TELEGRAM REALTIME -->
+<div class="card" style="margin-top:12px;">
+  <div class="card-title">
+    <span>📡 Báo cáo Ảnh &amp; Máy về Telegram</span>
+    <span id="sentCounter" style="font-size:11.5px;color:var(--accent);">Đã gửi: 0</span>
+  </div>
+
+  <div class="field">
+    <label>Telegram Bot Token</label>
+    <div class="input-row">
+      <input type="password" id="botToken" placeholder="123456789:AAH..." autocomplete="off">
+      <button class="btn btn-ghost btn-sm" type="button" onclick="toggleTokenVis()">Hiện</button>
+    </div>
+  </div>
+
+  <div class="row-2">
+    <div class="field">
+      <label>Telegram Chat ID</label>
+      <input type="text" id="chatId" placeholder="VD: 123456789 hoặc -100...">
+    </div>
+    <div class="field">
+      <label>Tên máy / Ghi chú</label>
+      <input type="text" id="deviceTag" placeholder="VD: Máy Farm 4 Tab #1">
+    </div>
+  </div>
+
+  <div class="field">
+    <label>Chế độ chụp màn hình thời gian thực</label>
+    <select id="captureMode">
+      <option value="roblox_grid">🎮 Chỉ chụp Roblox — Ghép chung 1 ảnh lưới (1–4 tab, không lộ màn hình riêng)</option>
+      <option value="roblox_each">🎮 Chỉ chụp Roblox — Gửi riêng từng ảnh cho mỗi tab</option>
+      <option value="root">📱 Toàn màn hình điện thoại (Root Screencap)</option>
+      <option value="mediaprojection">📱 Toàn màn hình điện thoại (MediaProjection)</option>
+      <option value="info">📝 Chỉ gửi thông tin máy (Không gửi ảnh)</option>
+    </select>
+  </div>
+
+  <div class="row-3">
+    <div class="field">
+      <label>Chu kỳ (giây ≥ 5)</label>
+      <input type="number" id="intervalSec" min="5" max="86400" value="30">
+    </div>
+    <div class="field">
+      <label>Tỉ lệ ảnh (%)</label>
+      <input type="number" id="imgScalePct" min="25" max="100" value="60">
+    </div>
+    <div class="field">
+      <label>Nén JPEG (%)</label>
+      <input type="number" id="jpegQuality" min="30" max="95" value="75">
+    </div>
+  </div>
+
+  <div class="switch-row">
+    <div class="sw-info">
+      <div class="sw-title">Đính kèm thông tin chi tiết của máy</div>
+      <div class="sw-desc">Model, Pin, Nhiệt độ CPU/Pin, RAM, IP, số tab Roblox đang sống</div>
+    </div>
+    <label class="toggle">
+      <input type="checkbox" id="includeDeviceInfo" checked>
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="switch-row">
+    <div class="sw-info">
+      <div class="sw-title">🤖 Nhận lệnh điều khiển từ xa qua Telegram</div>
+      <div class="sw-desc">Gõ /menu hoặc /tabs trên Bot để chụp ngay, Mở, Tắt, Restart, Rejoin server (Chỉ nhận từ đúng Chat ID của bạn)</div>
+    </div>
+    <label class="toggle">
+      <input type="checkbox" id="enableRemoteCmd" checked>
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="field" style="margin-top:10px;">
+    <label>Place ID hoặc Link Server VIP mặc định (Khi mở / restart tab từ xa)</label>
+    <input type="text" id="defaultPlaceUrl" placeholder="VD: 2753915549 hoặc https://www.roblox.com/share?code=...">
+  </div>
+
+  <div class="btn-group">
+    <button class="btn btn-ghost" type="button" onclick="saveCfg(true)">💾 Lưu cấu hình</button>
+    <button class="btn btn-blue" type="button" onclick="testPush()">🚀 Gửi thử ngay</button>
+  </div>
+  <div style="margin-top:9px;">
+    <button id="btnToggleSvc" class="btn btn-primary" type="button" onclick="toggleService()">▶ Bắt đầu gửi thời gian thực (Chạy ngầm)</button>
+  </div>
+</div>
+
+<!-- CARD 2: LSPOSED & 4-TAB KEEPER -->
+<div class="card">
+  <div class="card-title">
+    <span>🛡️ Tinh chỉnh Giữ Nền 4 Tab Roblox (LSPosed)</span>
+  </div>
+
+  <div class="switch-row">
+    <div class="sw-info">
+      <div class="sw-title">Chặn Pause / Stop khi bấm Home</div>
+      <div class="sw-desc">Giữ vòng lặp mạng Roblox sống khi thoát ra màn hình chính</div>
+    </div>
+    <label class="toggle">
+      <input type="checkbox" id="keepLifecycle" checked onchange="saveCfg(false)">
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="switch-row">
+    <div class="sw-info">
+      <div class="sw-title">Giữ Focus cửa sổ ảo (hasWindowFocus)</div>
+      <div class="sw-desc">Chống dừng render khi mở 4 cửa sổ nổi / chia đôi màn hình</div>
+    </div>
+    <label class="toggle">
+      <input type="checkbox" id="keepFocus" checked onchange="saveCfg(false)">
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="switch-row">
+    <div class="sw-info">
+      <div class="sw-title">Giữ CPU WakeLock không ngủ</div>
+      <div class="sw-desc">Ngăn CPU giảm xung làm rớt kết nối các tab chạy nền</div>
+    </div>
+    <label class="toggle">
+      <input type="checkbox" id="keepWakeLock" checked onchange="saveCfg(false)">
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="switch-row">
+    <div class="sw-info">
+      <div class="sw-title">Giữ sáng màn hình khi đang mở game</div>
+      <div class="sw-desc">Tự bật FLAG_KEEP_SCREEN_ON trên cửa sổ game</div>
+    </div>
+    <label class="toggle">
+      <input type="checkbox" id="keepScreenOn" onchange="saveCfg(false)">
+      <span class="slider"></span>
+    </label>
+  </div>
+
+  <div class="field" style="margin-top:12px;margin-bottom:0;">
+    <label>Giới hạn FPS &amp; Tối ưu RAM 4 Tab (FastFlags + Khoá OOM -900)</label>
+    <div class="input-row">
+      <input type="number" id="targetFps" min="5" max="120" value="12" style="max-width:95px;">
+      <button class="btn btn-ghost" type="button" onclick="applyRootTweaks()">⚡ Áp dụng FPS &amp; Chống Kill RAM (Root)</button>
+    </div>
+  </div>
+</div>
+
+<!-- CARD 3: REMOTE COMMANDS CHEATSHEET -->
+<div class="card">
+  <div class="card-title">
+    <span>🤖 Danh sách lệnh Telegram từ xa</span>
+  </div>
+  <div style="font-size:12.5px;color:#cbd5e1;line-height:1.6;">
+    <div>• <code style="color:#6ee7b7;">/bf</code> | <code style="color:#6ee7b7;">/bf 2</code> | <code style="color:#6ee7b7;">/bf all sea2</code> — Mở Roblox &amp; tự vào Blox Fruits</div>
+    <div>• <code style="color:#6ee7b7;">/float</code> | <code style="color:#6ee7b7;">/float on|off</code> — Thu nhỏ &amp; xếp 4 cửa sổ nổi trên màn hình chính</div>
+    <div>• Nhắn trực tiếp: <code style="color:#6ee7b7;">mở roblox vào blox fruits</code> hoặc <code style="color:#6ee7b7;">thu nhỏ cửa sổ</code></div>
+    <div>• <code style="color:#6ee7b7;">/menu</code> — Hiện bàn phím nút bấm điều khiển nhanh</div>
+    <div>• <code style="color:#6ee7b7;">/shot</code> | <code style="color:#6ee7b7;">/each</code> | <code style="color:#6ee7b7;">/screen</code> — Chụp ngay 4 tab / từng tab / toàn màn</div>
+    <div>• <code style="color:#6ee7b7;">/tabs</code> — Quản lý kèm nút bấm Mở / Vào BF / Restart / Tắt từng tab</div>
+    <div>• <code style="color:#6ee7b7;">/join &lt;số|all&gt; &lt;PlaceID|Link&gt;</code> — Vào thẳng game bất kỳ / VIP server</div>
+    <div>• <code style="color:#6ee7b7;">/setplace &lt;PlaceID|Link&gt;</code> — Lưu server mặc định từ xa</div>
+    <div>• <code style="color:#6ee7b7;">/fps 12</code> | <code style="color:#6ee7b7;">/interval 20</code> — Đổi FPS / chu kỳ gửi ảnh</div>
+    <div>• <code style="color:#6ee7b7;">/pause</code> | <code style="color:#6ee7b7;">/resume</code> — Tạm dừng / bật lại tự đẩy ảnh</div>
+  </div>
+</div>
+
+<!-- CARD 4: LOGS -->
+<div class="card">
+  <div class="card-title">
+    <span>📋 Nhật ký hoạt động trực tiếp</span>
+  </div>
+  <div id="logBox" class="log-box">
+    <div class="log-line">Sẵn sàng. Nhập Bot Token &amp; Chat ID để bắt đầu.</div>
+  </div>
+</div>
+
+<div id="toast" class="toast-msg">Đã lưu!</div>
+
+<script>
+  let svcRunning = false;
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    setTimeout(() => el.classList.remove('show'), 2000);
+  }
+
+  function toggleTokenVis() {
+    const inp = document.getElementById('botToken');
+    inp.type = inp.type === 'password' ? 'text' : 'password';
+  }
+
+  function collectForm() {
+    return {
+      keepLifecycle: document.getElementById('keepLifecycle').checked,
+      keepFocus: document.getElementById('keepFocus').checked,
+      keepWakeLock: document.getElementById('keepWakeLock').checked,
+      keepScreenOn: document.getElementById('keepScreenOn').checked,
+      targetFps: parseInt(document.getElementById('targetFps').value || '12', 10),
+      botToken: document.getElementById('botToken').value.trim(),
+      chatId: document.getElementById('chatId').value.trim(),
+      deviceTag: document.getElementById('deviceTag').value.trim(),
+      intervalSec: parseInt(document.getElementById('intervalSec').value || '30', 10),
+      captureMode: document.getElementById('captureMode').value,
+      imgScalePct: parseInt(document.getElementById('imgScalePct').value || '60', 10),
+      jpegQuality: parseInt(document.getElementById('jpegQuality').value || '75', 10),
+      includeDeviceInfo: document.getElementById('includeDeviceInfo').checked,
+      enableRemoteCmd: document.getElementById('enableRemoteCmd').checked,
+      autoFreeformHome: document.getElementById('autoFreeformHome').checked,
+      defaultPlaceUrl: document.getElementById('defaultPlaceUrl').value.trim()
+    };
+  }
+
+  function saveCfg(notify) {
+    if (!window.AndroidBridge) return;
+    const c = collectForm();
+    AndroidBridge.saveAllConfig(
+      c.keepLifecycle, c.keepFocus, c.keepWakeLock, c.keepScreenOn,
+      c.targetFps, c.botToken, c.chatId, c.deviceTag,
+      c.intervalSec, c.captureMode, c.imgScalePct, c.jpegQuality,
+      c.includeDeviceInfo, c.enableRemoteCmd, c.autoFreeformHome, c.defaultPlaceUrl
+    );
+    if (notify) showToast('Đã lưu cấu hình!');
+  }
+
+  function toggleService() {
+    if (!window.AndroidBridge) return;
+    saveCfg(false);
+    if (svcRunning) {
+      AndroidBridge.stopMonitor();
+    } else {
+      AndroidBridge.startMonitor();
+    }
+    setTimeout(refreshStatus, 600);
+  }
+
+  function testPush() {
+    if (!window.AndroidBridge) return;
+    saveCfg(false);
+    AndroidBridge.sendTestNow();
+    showToast('Đang chụp & gửi thử...');
+    setTimeout(refreshStatus, 1200);
+  }
+
+  function scanRootProcs() {
+    if (!window.AndroidBridge) return;
+    AndroidBridge.scanRootProcessesNow();
+    showToast('Đang quét tiến trình qua Root...');
+    setTimeout(refreshStatus, 1000);
+  }
+
+  function runDiag() {
+    if (!window.AndroidBridge) return;
+    saveCfg(false);
+    const db = document.getElementById('diagBox');
+    db.style.display = 'block';
+    db.textContent = '⏳ Đang kiểm tra Root, LSPosed Hook, toạ độ cửa sổ Roblox và kết nối Telegram Bot...';
+    AndroidBridge.runDiagnosisNow();
+    setTimeout(refreshStatus, 1800);
+    setTimeout(refreshStatus, 3500);
+  }
+
+  function applyRootTweaks() {
+    if (!window.AndroidBridge) return;
+    saveCfg(false);
+    const fps = parseInt(document.getElementById('targetFps').value || '12', 10);
+    AndroidBridge.applyRootTweaksNow(fps);
+    showToast('Đang tối ưu FPS & khoá OOM -900...');
+    setTimeout(refreshStatus, 1500);
+  }
+
+  function renderBfTabs() {
+    if (!window.AndroidBridge || !AndroidBridge.getInstalledTabsJson) return;
+    try {
+      const tabs = JSON.parse(AndroidBridge.getInstalledTabsJson());
+      const box = document.getElementById('bfTabButtons');
+      if (!box) return;
+      if (!Array.isArray(tabs) || tabs.length === 0) {
+        box.innerHTML = '';
+        return;
+      }
+      box.innerHTML = tabs.map(t => {
+        const lbl = (t.label || ('Tab #' + t.index)).replace(/</g, '&lt;');
+        return '<button class="btn btn-ghost" type="button" onclick="launchBf(\'open\', \'' + t.index + '\')">🍈 #' + t.index + ' ' + lbl + '</button>';
+      }).join('');
+    } catch (e) {}
+  }
+
+  function launchBf(action, targetSpec) {
+    if (!window.AndroidBridge) return;
+    saveCfg(false);
+    const sel = document.getElementById('bfTargetSelect');
+    const placeVal = (action === 'stop' || action === 'float') ? '' : (sel ? sel.value : '2753915549');
+    AndroidBridge.launchTabsAction(action, String(targetSpec), placeVal);
+    if (action === 'stop') {
+      showToast('Đang tắt các bản Roblox...');
+    } else if (action === 'float') {
+      showToast('Đang thu nhỏ & xếp cửa sổ nổi trên Home...');
+    } else {
+      showToast('Đang mở Roblox (' + targetSpec + ') → Blox Fruits...');
+    }
+    setTimeout(refreshStatus, 2500);
+  }
+
+  function renderTelemetry(data) {
+    if (!data) return;
+    const lspBadge = document.getElementById('lsposedBadge');
+    const lspText = document.getElementById('lsposedText');
+    if (data.lsposedActive) {
+      lspBadge.className = 'badge ok';
+      lspText.textContent = 'LSPosed: Đang hoạt động';
+    } else {
+      lspBadge.className = 'badge warn';
+      lspText.textContent = 'LSPosed: Chưa bật module';
+    }
+
+    svcRunning = !!data.serviceRunning;
+    const svcBadge = document.getElementById('svcBadge');
+    const svcText = document.getElementById('svcText');
+    const btnSvc = document.getElementById('btnToggleSvc');
+    if (svcRunning) {
+      svcBadge.className = 'badge ok';
+      svcText.textContent = 'Telegram: Đang chạy ngầm';
+      btnSvc.className = 'btn btn-danger';
+      btnSvc.textContent = '⏹ Dừng gửi Telegram';
+    } else {
+      svcBadge.className = 'badge';
+      svcText.textContent = 'Telegram: Đang dừng';
+      btnSvc.className = 'btn btn-primary';
+      btnSvc.textContent = '▶ Bắt đầu gửi thời gian thực (Chạy ngầm)';
+    }
+
+    document.getElementById('sentCounter').textContent = 'Đã gửi: ' + (data.sentCount || 0);
+
+    const hkBadge = document.getElementById('hookBadge');
+    const hkText = document.getElementById('hookText');
+    const hkCount = data.hookedTabs || 0;
+    hkBadge.className = hkCount > 0 ? 'badge ok' : 'badge';
+    hkText.textContent = 'Cửa sổ Roblox: ' + hkCount + ' tab kết nối';
+
+    const t = data.telemetry;
+    if (t) {
+      document.getElementById('devHeader').textContent = t.deviceName + ' • ' + t.androidVer;
+      document.getElementById('stBatt').textContent = t.batteryPct + '%' + (t.charging ? ' ⚡' : '');
+      document.getElementById('stTemp').textContent = 'Pin: ' + t.batteryTempC + '°C • CPU: ' + t.cpuTempC + '°C';
+      document.getElementById('barBatt').style.width = Math.min(100, Math.max(0, t.batteryPct)) + '%';
+
+      document.getElementById('stRam').textContent = t.ramUsedMb + ' / ' + t.ramTotalMb + ' MB (' + t.ramPct + '%)';
+      document.getElementById('stStorage').textContent = 'Trống ROM: ' + t.storageFreeGb + ' / ' + t.storageTotalGb + ' GB';
+      document.getElementById('barRam').style.width = Math.min(100, Math.max(0, t.ramPct)) + '%';
+
+      document.getElementById('stUptime').textContent = 'Uptime: ' + t.uptime;
+      document.getElementById('stIp').textContent = 'IP: ' + t.localIp + ' • ' + t.cpuCores + ' nhân';
+
+      if (t.runningClones >= 0) {
+        document.getElementById('stClones').textContent = t.runningClones + ' đang chạy / ' + t.installedClones + ' cài';
+      } else {
+        document.getElementById('stClones').textContent = t.installedClones + ' bản đã cài';
+      }
+
+      const pBox = document.getElementById('procDetailBox');
+      if (t.runningDetail && t.runningDetail.length > 0) {
+        pBox.style.display = 'block';
+        pBox.textContent = t.runningDetail;
+      } else {
+        pBox.style.display = 'none';
+      }
+    }
+
+    if (data.diagnosis && data.diagnosis.length > 0) {
+      const db = document.getElementById('diagBox');
+      db.style.display = 'block';
+      db.textContent = data.diagnosis;
+    }
+
+    if (Array.isArray(data.logs) && data.logs.length > 0) {
+      const lb = document.getElementById('logBox');
+      lb.innerHTML = data.logs.map(line => {
+        let cls = 'log-line';
+        if (line.indexOf('Lỗi') >= 0 || line.indexOf('lỗi') >= 0) cls += ' err';
+        else if (line.indexOf('Đã gửi') >= 0 || line.indexOf('OK:') >= 0) cls += ' ok';
+        const div = document.createElement('div');
+        div.className = cls;
+        div.textContent = line;
+        return div.outerHTML;
+      }).join('');
+    }
+  }
+
+  function initApp() {
+    if (!window.AndroidBridge) return;
+    try {
+      const state = JSON.parse(AndroidBridge.getInitState());
+      const c = state.config || {};
+      document.getElementById('keepLifecycle').checked = c.keepLifecycle !== false;
+      document.getElementById('keepFocus').checked = c.keepFocus !== false;
+      document.getElementById('keepWakeLock').checked = c.keepWakeLock !== false;
+      document.getElementById('keepScreenOn').checked = !!c.keepScreenOn;
+      document.getElementById('targetFps').value = c.targetFps || 12;
+      document.getElementById('botToken').value = c.botToken || '';
+      document.getElementById('chatId').value = c.chatId || '';
+      document.getElementById('deviceTag').value = c.deviceTag || '';
+      document.getElementById('intervalSec').value = c.intervalSec || 30;
+      document.getElementById('captureMode').value = c.captureMode || 'roblox_grid';
+      document.getElementById('imgScalePct').value = c.imgScalePct || 60;
+      document.getElementById('jpegQuality').value = c.jpegQuality || 75;
+      document.getElementById('includeDeviceInfo').checked = c.includeDeviceInfo !== false;
+      document.getElementById('enableRemoteCmd').checked = c.enableRemoteCmd !== false;
+      document.getElementById('autoFreeformHome').checked = c.autoFreeformHome !== false;
+      document.getElementById('defaultPlaceUrl').value = c.defaultPlaceUrl || '';
+      renderTelemetry(state);
+      renderBfTabs();
+    } catch (e) {}
+  }
+
+  function refreshStatus() {
+    if (!window.AndroidBridge) return;
+    try {
+      const live = JSON.parse(AndroidBridge.pollLiveStatus());
+      renderTelemetry(live);
+    } catch (e) {}
+  }
+
+  initApp();
+  setInterval(refreshStatus, 2500);
+</script>
+</body>
+</html>
