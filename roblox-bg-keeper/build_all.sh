@@ -35,7 +35,11 @@ javac -source 1.8 -target 1.8 \
     @"$BUILD_TMP/app_sources.txt"
 
 find "$BUILD_TMP/app_classes" -name "*.class" > "$BUILD_TMP/app_class_list.txt"
-d8 --min-api 26 --lib "$BUILD_TMP/stubs.jar" --output "$BUILD_TMP/dex" $(cat "$BUILD_TMP/app_class_list.txt")
+CLASS_FILES=()
+while IFS= read -r f; do
+    CLASS_FILES+=("$f")
+done < "$BUILD_TMP/app_class_list.txt"
+d8 --min-api 26 --lib "$BUILD_TMP/stubs.jar" --output "$BUILD_TMP/dex" "${CLASS_FILES[@]}"
 
 echo "[4/5] Packaging resources, launcher icon, panel.html & classes.dex..."
 aapt package -f \

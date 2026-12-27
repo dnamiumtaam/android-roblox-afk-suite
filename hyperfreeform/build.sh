@@ -28,11 +28,16 @@ javac -source 1.8 -target 1.8 \
     @"$BUILD_TMP/app_sources.txt"
 
 find "$BUILD_TMP/app_classes" -name "*.class" > "$BUILD_TMP/app_class_list.txt"
-d8 --min-api 29 --lib "$BUILD_TMP/stubs.jar" --output "$BUILD_TMP/dex" $(cat "$BUILD_TMP/app_class_list.txt")
+CLASS_FILES=()
+while IFS= read -r f; do
+    CLASS_FILES+=("$f")
+done < "$BUILD_TMP/app_class_list.txt"
+d8 --min-api 29 --lib "$BUILD_TMP/stubs.jar" --output "$BUILD_TMP/dex" "${CLASS_FILES[@]}"
 
-echo "[3/4] Packaging AndroidManifest, assets & classes.dex..."
+echo "[3/4] Packaging AndroidManifest, resources, assets & classes.dex..."
 aapt package -f \
     -M "$ROOT_DIR/AndroidManifest.xml" \
+    -S "$ROOT_DIR/res" \
     -A "$ROOT_DIR/assets" \
     -I "$FRAMEWORK_RES" \
     -F "$BUILD_TMP/unaligned.apk"

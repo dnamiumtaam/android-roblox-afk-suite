@@ -7,15 +7,14 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -111,11 +110,25 @@ public final class RobloxFrameBroker {
         }
     }
 
+    private static final int MAX_SESSIONS = 16;
     private static final Map<String, ClientSession> sessions = new ConcurrentHashMap<String, ClientSession>();
     private static volatile ServerSocket serverSocket;
+    private static volatile String expectedBrokerToken = "";
     private static final ExecutorService snapPool = Executors.newCachedThreadPool();
 
     private RobloxFrameBroker() {}
+
+    public static void setExpectedToken(String token) {
+        expectedBrokerToken = (token == null) ? "" : token.trim();
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) return false;
+        return MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8)
+        );
+    }
 
     public static synchronized void ensureStarted() {
         if (serverSocket != null && !serverSocket.isClosed()) {
@@ -149,12 +162,33 @@ public final class RobloxFrameBroker {
                     DataInputStream in = new DataInputStream(sock.getInputStream());
                     DataOutputStream out = new DataOutputStream(sock.getOutputStream());
                     String magic = in.readUTF();
-                    if (!"HELLO".equals(magic)) {
+                    String expectedTok = expectedBrokerToken;
+                    if ("HELLO2".equals(magic)) {
+                        String clientTok = in.readUTF();
+                        if (!expectedTok.isEmpty() && !constantTimeEquals(expectedTok, clientTok)) {
+                            sock.close();
+                            return;
+                        }
+                    } else if ("HELLO".equals(magic)) {
+                        if (!expectedTok.isEmpty()) {
+                            sock.close();
+                            return;
+                        }
+                    } else {
                         sock.close();
                         return;
                     }
                     String pkg = in.readUTF();
                     int pid = in.readInt();
+                    if (pkg == null || !pkg.matches("^com\\.roblox\\.[a-zA-Z0-9._]+$") || pid <= 0) {
+                        sock.close();
+                        return;
+                    }
+                    pruneDeadSessions();
+                    if (!sessions.containsKey(pkg) && sessions.size() >= MAX_SESSIONS) {
+                        sock.close();
+                        return;
+                    }
                     sock.setSoTimeout(0);
 
                     ClientSession prev = sessions.put(pkg, new ClientSession(pkg, pid, sock, in, out));
@@ -251,21 +285,10 @@ public final class RobloxFrameBroker {
             return out;
         }
 
-        Process p = null;
         Bitmap fullScreen = null;
         try {
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", "screencap -p"});
-            ByteArrayOutputStream pngBuf = new ByteArrayOutputStream(512 * 1024);
-            try (InputStream in = p.getInputStream()) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    pngBuf.write(buf, 0, n);
-                }
-            }
-            p.waitFor();
-            byte[] png = pngBuf.toByteArray();
-            if (png.length < 200) return out;
+            byte[] png = RootShell.execBytes("screencap -p 2>/dev/null", 15L);
+            if (png == null || png.length < 200) return out;
 
             fullScreen = BitmapFactory.decodeByteArray(png, 0, png.length);
             if (fullScreen == null) return out;
@@ -310,7 +333,6 @@ public final class RobloxFrameBroker {
         } catch (Throwable ignored) {
         } finally {
             if (fullScreen != null) fullScreen.recycle();
-            if (p != null) p.destroy();
         }
         return out;
     }
@@ -318,13 +340,15 @@ public final class RobloxFrameBroker {
     public static List<WindowCropBox> queryLiveVisibleRobloxBoundsRoot(Set<String> skipPkgs) {
         List<WindowCropBox> list = new ArrayList<WindowCropBox>();
         Set<String> seen = new HashSet<String>();
-        Process p = null;
         try {
             // Validated for Android 12-16: full `dumpsys window windows` + `dumpsys activity activities` (no line truncation!)
             String cmd = "dumpsys window windows 2>/dev/null | grep -E 'Window #|mViewVisibility=|mHasSurface=|Frames:|mFrame='; "
                     + "echo '===ACT==='; "
                     + "dumpsys activity activities 2>/dev/null | grep -E 'Task\\{|bounds=|mBounds=|visible='";
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            RootShell.ExecResult res = RootShell.execText(cmd, 10L);
+            if (res.timedOut || res.output.isEmpty()) {
+                return list;
+            }
 
             Pattern winHdrPat = Pattern.compile("Window\\{[^}]*\\s+(com\\.roblox\\.[a-zA-Z0-9._]+)(?:/|\\s|\\})");
             Pattern frameBracketPat = Pattern.compile("(?:\\bframe|mFrame|bounds)=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]");
@@ -337,100 +361,95 @@ public final class RobloxFrameBroker {
             boolean curSurf = false;
             int curL = 0, curT = 0, curR = 0, curB = 0;
 
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    if (line.contains("===ACT===")) {
+            String[] lines = res.output.split("\\r?\\n");
+            for (String line : lines) {
+                if (line.contains("===ACT===")) {
+                    if (curPkg != null && curVis && curSurf && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
+                        seen.add(curPkg);
+                        list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
+                    }
+                    inActSection = true;
+                    curPkg = null;
+                    continue;
+                }
+
+                if (!inActSection) {
+                    if (line.contains("Window #")) {
                         if (curPkg != null && curVis && curSurf && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
                             seen.add(curPkg);
                             list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
                         }
-                        inActSection = true;
-                        curPkg = null;
-                        continue;
-                    }
-
-                    if (!inActSection) {
-                        if (line.contains("Window #")) {
-                            if (curPkg != null && curVis && curSurf && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
-                                seen.add(curPkg);
-                                list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
-                            }
-                            Matcher hm = winHdrPat.matcher(line);
-                            if (hm.find()) {
-                                curPkg = hm.group(1);
-                                curVis = false;
-                                curSurf = false;
-                                curL = curT = curR = curB = 0;
-                            } else {
-                                curPkg = null;
-                            }
-                        } else if (curPkg != null) {
-                            if (line.contains("mViewVisibility=0x0")) {
-                                curVis = true;
-                            }
-                            if (line.contains("mHasSurface=true")) {
-                                curSurf = true;
-                            }
-                            Matcher fm = frameBracketPat.matcher(line);
-                            if (fm.find()) {
-                                int l = Integer.parseInt(fm.group(1));
-                                int t = Integer.parseInt(fm.group(2));
-                                int r = Integer.parseInt(fm.group(3));
-                                int b = Integer.parseInt(fm.group(4));
-                                if (r - l > 48 && b - t > 48) {
-                                    curL = Math.max(0, l);
-                                    curT = Math.max(0, t);
-                                    curR = r;
-                                    curB = b;
-                                }
-                            }
-                        }
-                    } else {
-                        if (line.contains("Task{")) {
-                            Matcher am = actPkgPat.matcher(line);
-                            curPkg = am.find() ? am.group(1) : null;
-                            curVis = line.contains("visible=true");
+                        Matcher hm = winHdrPat.matcher(line);
+                        if (hm.find()) {
+                            curPkg = hm.group(1);
+                            curVis = false;
+                            curSurf = false;
                             curL = curT = curR = curB = 0;
-                            Matcher bm = frameBracketPat.matcher(line);
-                            if (bm.find()) {
-                                curL = Math.max(0, Integer.parseInt(bm.group(1)));
-                                curT = Math.max(0, Integer.parseInt(bm.group(2)));
-                                curR = Integer.parseInt(bm.group(3));
-                                curB = Integer.parseInt(bm.group(4));
-                            }
-                            if (curPkg != null && curVis && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
-                                seen.add(curPkg);
-                                list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
-                                curPkg = null;
-                            }
-                        } else if (curPkg != null) {
-                            if (line.contains("visible=true")) curVis = true;
-                            Matcher bm = frameBracketPat.matcher(line);
-                            if (!bm.find()) bm = rectParenPat.matcher(line);
-                            if (bm.find()) {
-                                curL = Math.max(0, Integer.parseInt(bm.group(1)));
-                                curT = Math.max(0, Integer.parseInt(bm.group(2)));
-                                curR = Integer.parseInt(bm.group(3));
-                                curB = Integer.parseInt(bm.group(4));
-                            }
-                            if (curVis && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
-                                seen.add(curPkg);
-                                list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
-                                curPkg = null;
+                        } else {
+                            curPkg = null;
+                        }
+                    } else if (curPkg != null) {
+                        if (line.contains("mViewVisibility=0x0")) {
+                            curVis = true;
+                        }
+                        if (line.contains("mHasSurface=true")) {
+                            curSurf = true;
+                        }
+                        Matcher fm = frameBracketPat.matcher(line);
+                        if (fm.find()) {
+                            int l = Integer.parseInt(fm.group(1));
+                            int t = Integer.parseInt(fm.group(2));
+                            int r = Integer.parseInt(fm.group(3));
+                            int b = Integer.parseInt(fm.group(4));
+                            if (r - l > 48 && b - t > 48) {
+                                curL = Math.max(0, l);
+                                curT = Math.max(0, t);
+                                curR = r;
+                                curB = b;
                             }
                         }
                     }
-                }
-                if (!inActSection && curPkg != null && curVis && curSurf && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
-                    seen.add(curPkg);
-                    list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
+                } else {
+                    if (line.contains("Task{")) {
+                        Matcher am = actPkgPat.matcher(line);
+                        curPkg = am.find() ? am.group(1) : null;
+                        curVis = line.contains("visible=true");
+                        curL = curT = curR = curB = 0;
+                        Matcher bm = frameBracketPat.matcher(line);
+                        if (bm.find()) {
+                            curL = Math.max(0, Integer.parseInt(bm.group(1)));
+                            curT = Math.max(0, Integer.parseInt(bm.group(2)));
+                            curR = Integer.parseInt(bm.group(3));
+                            curB = Integer.parseInt(bm.group(4));
+                        }
+                        if (curPkg != null && curVis && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
+                            seen.add(curPkg);
+                            list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
+                            curPkg = null;
+                        }
+                    } else if (curPkg != null) {
+                        if (line.contains("visible=true")) curVis = true;
+                        Matcher bm = frameBracketPat.matcher(line);
+                        if (!bm.find()) bm = rectParenPat.matcher(line);
+                        if (bm.find()) {
+                            curL = Math.max(0, Integer.parseInt(bm.group(1)));
+                            curT = Math.max(0, Integer.parseInt(bm.group(2)));
+                            curR = Integer.parseInt(bm.group(3));
+                            curB = Integer.parseInt(bm.group(4));
+                        }
+                        if (curVis && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
+                            seen.add(curPkg);
+                            list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
+                            curPkg = null;
+                        }
+                    }
                 }
             }
-            p.waitFor();
+            if (!inActSection && curPkg != null && curVis && curSurf && !skipPkgs.contains(curPkg) && !seen.contains(curPkg)) {
+                seen.add(curPkg);
+                list.add(new WindowCropBox(curPkg, curL, curT, curR, curB));
+            }
         } catch (Throwable ignored) {
-        } finally {
-            if (p != null) p.destroy();
         }
         return list;
     }

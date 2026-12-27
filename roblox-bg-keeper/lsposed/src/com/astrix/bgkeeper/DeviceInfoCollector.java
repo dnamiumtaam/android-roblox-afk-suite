@@ -13,7 +13,6 @@ import android.os.SystemClock;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
-import java.io.InputStreamReader;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
@@ -157,7 +156,6 @@ public final class DeviceInfoCollector {
     }
 
     public static void scanRunningRobloxWithRoot() {
-        Process p = null;
         try {
             String cmd = "inst=$(pm list packages 2>/dev/null | grep -c '^package:com\\.roblox\\.'); "
                     + "echo \"__INST__:$inst\"; "
@@ -170,22 +168,21 @@ public final class DeviceInfoCollector {
                     + "rss=$(awk '/VmRSS/{printf \"%.0f\", $2/1024}' \"$d/status\" 2>/dev/null); "
                     + "oom=$(cat \"$d/oom_score_adj\" 2>/dev/null); "
                     + "echo \"$pkg|PID:$pid|${rss:-0}MB|OOM:${oom:-0}\";; esac; done";
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+            RootShell.ExecResult res = RootShell.execText(cmd, 10L);
+            if (res.timedOut || res.exitCode != 0) {
+                return;
+            }
             List<String> lines = new ArrayList<String>();
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    line = line.trim();
-                    if (line.startsWith("__INST__:")) {
-                        try {
-                            lastRootInstalledCount = Integer.parseInt(line.substring(9).trim());
-                        } catch (Throwable ignored) {}
-                    } else if (!line.isEmpty()) {
-                        lines.add(line);
-                    }
+            for (String rawLine : res.output.split("\\r?\\n")) {
+                String line = rawLine.trim();
+                if (line.startsWith("__INST__:")) {
+                    try {
+                        lastRootInstalledCount = Integer.parseInt(line.substring(9).trim());
+                    } catch (Throwable ignored) {}
+                } else if (!line.isEmpty() && line.contains("|PID:")) {
+                    lines.add(line);
                 }
             }
-            p.waitFor();
             lastRootRunningCount = lines.size();
             StringBuilder sb = new StringBuilder();
             for (int i = 0; i < lines.size(); i++) {
@@ -194,8 +191,6 @@ public final class DeviceInfoCollector {
             }
             lastRootRobloxSummary = sb.toString();
         } catch (Throwable ignored) {
-        } finally {
-            if (p != null) p.destroy();
         }
     }
 
@@ -268,21 +263,65 @@ public final class DeviceInfoCollector {
     }
 
     private static double readMaxCpuThermalC() {
-        double maxC = 0.0;
-        for (int i = 0; i < 20; i++) {
-            String line = readFirstLine("/sys/class/thermal/thermal_zone" + i + "/temp");
-            if (line == null) continue;
-            try {
-                double v = Double.parseDouble(line.trim());
-                if (v > 1000) v = v / 1000.0;
-                else if (v > 200) v = v / 10.0;
-                if (v >= 20.0 && v <= 115.0 && v > maxC) {
-                    maxC = v;
+        double maxCpuC = 0.0;
+        double maxAnyC = 0.0;
+        File thermalDir = new File("/sys/class/thermal");
+        File[] zones = thermalDir.listFiles();
+        if (zones != null && zones.length > 0) {
+            for (File z : zones) {
+                if (z == null || !z.getName().startsWith("thermal_zone")) continue;
+                String tempLine = readFirstLine(new File(z, "temp").getPath());
+                if (tempLine == null) continue;
+                double v = parseThermalTempC(tempLine);
+                if (v < 20.0 || v > 115.0) continue;
+
+                String type = readFirstLine(new File(z, "type").getPath());
+                if (type != null) {
+                    String tl = type.trim().toLowerCase(Locale.ROOT);
+                    if (isExcludedThermalType(tl)) continue;
+                    if (isCpuThermalType(tl)) {
+                        if (v > maxCpuC) maxCpuC = v;
+                        continue;
+                    }
                 }
-            } catch (Throwable ignored) {
+                if (v > maxAnyC) maxAnyC = v;
+            }
+        } else {
+            for (int i = 0; i < 40; i++) {
+                String line = readFirstLine("/sys/class/thermal/thermal_zone" + i + "/temp");
+                if (line == null) continue;
+                double v = parseThermalTempC(line);
+                if (v >= 20.0 && v <= 115.0 && v > maxAnyC) {
+                    maxAnyC = v;
+                }
             }
         }
-        return maxC;
+        return maxCpuC > 0.0 ? maxCpuC : maxAnyC;
+    }
+
+    private static double parseThermalTempC(String raw) {
+        try {
+            double v = Double.parseDouble(raw.trim());
+            if (v > 1000.0) v = v / 1000.0;
+            else if (v > 200.0) v = v / 10.0;
+            return v;
+        } catch (Throwable ignored) {
+            return -1.0;
+        }
+    }
+
+    private static boolean isCpuThermalType(String tl) {
+        return tl.contains("cpu") || tl.contains("soc") || tl.contains("tsens")
+                || tl.contains("big") || tl.contains("little") || tl.contains("prime")
+                || tl.contains("cluster") || tl.contains("core") || tl.contains("ap_therm")
+                || tl.contains("exynos") || tl.contains("mtktscpu");
+    }
+
+    private static boolean isExcludedThermalType(String tl) {
+        return tl.contains("batt") || tl.contains("bms") || tl.contains("chg")
+                || tl.contains("usb") || tl.contains("skin") || tl.contains("quiet")
+                || tl.contains("modem") || tl.contains("wifi") || tl.contains("wlan")
+                || tl.contains("pa_therm") || tl.contains("camera") || tl.contains("flash");
     }
 
     private static String resolveLocalIpv4() {

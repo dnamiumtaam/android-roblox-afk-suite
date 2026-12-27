@@ -68,9 +68,15 @@ while true; do
                         if [ -w "$pid_dir/oom_score_adj" ]; then
                             echo -900 > "$pid_dir/oom_score_adj" 2>/dev/null
                         fi
-                        # Unfreeze if OEM ROM placed process into cgroup v1/v2 freezer
-                        if [ -w "/sys/fs/cgroup/uid_0/pid_$pid/cgroup.freeze" ]; then
-                            echo 0 > "/sys/fs/cgroup/uid_0/pid_$pid/cgroup.freeze" 2>/dev/null
+                        # Unfreeze if OEM ROM placed process into cgroup v2 freezer (use actual app UID)
+                        uid=$(stat -c '%u' "$pid_dir" 2>/dev/null)
+                        if [ -n "$uid" ]; then
+                            if [ -w "/sys/fs/cgroup/uid_${uid}/pid_${pid}/cgroup.freeze" ]; then
+                                echo 0 > "/sys/fs/cgroup/uid_${uid}/pid_${pid}/cgroup.freeze" 2>/dev/null
+                            fi
+                            if [ -w "/sys/fs/cgroup/uid_${uid}/cgroup.freeze" ]; then
+                                echo 0 > "/sys/fs/cgroup/uid_${uid}/cgroup.freeze" 2>/dev/null
+                            fi
                         fi
                         break
                         ;;

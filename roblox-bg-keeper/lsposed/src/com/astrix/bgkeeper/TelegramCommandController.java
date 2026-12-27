@@ -5,12 +5,12 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -18,6 +18,7 @@ public final class TelegramCommandController {
     private final MonitorService service;
     private volatile boolean active = false;
     private Thread pollThread;
+    private ExecutorService cmdExecutor;
     private long nextUpdateOffset = 0L;
 
     public TelegramCommandController(MonitorService service) {
@@ -27,6 +28,7 @@ public final class TelegramCommandController {
     public synchronized void start() {
         if (active) return;
         active = true;
+        cmdExecutor = Executors.newFixedThreadPool(2);
         pollThread = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -43,6 +45,28 @@ public final class TelegramCommandController {
         if (pollThread != null) {
             pollThread.interrupt();
             pollThread = null;
+        }
+        if (cmdExecutor != null) {
+            cmdExecutor.shutdownNow();
+            cmdExecutor = null;
+        }
+    }
+
+    private void runAsync(final Runnable task) {
+        ExecutorService exec = this.cmdExecutor;
+        if (exec != null && !exec.isShutdown()) {
+            exec.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        task.run();
+                    } catch (Throwable t) {
+                        MonitorService.appendLog("Lỗi thực thi lệnh TG: " + t.getMessage());
+                    }
+                }
+            });
+        } else {
+            task.run();
         }
     }
 
@@ -81,7 +105,7 @@ public final class TelegramCommandController {
                     if (initResp != null && initResp.httpCode == 409) {
                         if (!warned409) {
                             warned409 = true;
-                            MonitorService.appendLog("LỖI 409: Bot Token đang bị app khác ('System Update') chiếm quyền nhận lệnh! Hãy tạo Bot mới tại @BotFather.");
+                            MonitorService.appendLog("LỖI 409: Bot Token đang bị ứng dụng/tiến trình khác chiếm quyền nhận lệnh (getUpdates conflict)! Hãy dừng tiến trình cũ hoặc tạo Bot mới tại @BotFather.");
                         }
                         Thread.sleep(5000L);
                         continue;
@@ -107,7 +131,7 @@ public final class TelegramCommandController {
                 if (upResp.httpCode == 409) {
                     if (!warned409) {
                         warned409 = true;
-                        MonitorService.appendLog("LỖI 409: Bot Token đang bị app khác chiếm getUpdates! Hãy gõ /exit trên Bot cũ hoặc tạo Bot mới ở @BotFather.");
+                        MonitorService.appendLog("LỖI 409: Bot Token đang bị ứng dụng/tiến trình khác chiếm getUpdates! Hãy dừng tiến trình cũ hoặc tạo Bot mới tại @BotFather.");
                     }
                     Thread.sleep(5000L);
                     continue;
@@ -523,17 +547,22 @@ public final class TelegramCommandController {
         TelegramSender.sendMessageWithMarkup(token, chatId, html, replyKeyboard);
     }
 
-    private void sendFullStatus(String token, String chatId) {
-        SharedPreferences p = PrefsHelper.getPrefs(service);
-        DeviceInfoCollector.Snapshot snap = DeviceInfoCollector.collect(service, true);
-        String base = DeviceInfoCollector.toTelegramHtml(snap, p.getString("device_tag", ""));
-        String place = p.getString("default_place_url", "");
-        String extra = "\n\n⚙️ <b>Cấu hình dịch vụ:</b>\n"
-                + "• Tự động gửi: <b>" + (service.isAutoPushPaused() ? "⏸ Đang tạm dừng" : ("▶️ Mỗi " + p.getInt("interval_sec", 30) + "s")) + "</b>\n"
-                + "• Chế độ ảnh: <code>" + PrefsHelper.escapeHtml(p.getString("capture_mode", "roblox_grid")) + "</code>\n"
-                + "• Tab kết nối Hook: <b>" + RobloxFrameBroker.getConnectedCount() + " tab</b>\n"
-                + "• Server mặc định: <code>" + (place.isEmpty() ? "(Chưa đặt)" : PrefsHelper.escapeHtml(place)) + "</code>";
-        TelegramSender.sendMessage(token, chatId, base + extra);
+    private void sendFullStatus(final String token, final String chatId) {
+        runAsync(new Runnable() {
+            @Override
+            public void run() {
+                SharedPreferences p = PrefsHelper.getPrefs(service);
+                DeviceInfoCollector.Snapshot snap = DeviceInfoCollector.collect(service, true);
+                String base = DeviceInfoCollector.toTelegramHtml(snap, p.getString("device_tag", ""));
+                String place = p.getString("default_place_url", "");
+                String extra = "\n\n⚙️ <b>Cấu hình dịch vụ:</b>\n"
+                        + "• Tự động gửi: <b>" + (service.isAutoPushPaused() ? "⏸ Đang tạm dừng" : ("▶️ Mỗi " + p.getInt("interval_sec", 30) + "s")) + "</b>\n"
+                        + "• Chế độ ảnh: <code>" + PrefsHelper.escapeHtml(p.getString("capture_mode", "roblox_grid")) + "</code>\n"
+                        + "• Tab kết nối Hook: <b>" + RobloxFrameBroker.getConnectedCount() + " tab</b>\n"
+                        + "• Server mặc định: <code>" + (place.isEmpty() ? "(Chưa đặt)" : PrefsHelper.escapeHtml(place)) + "</code>";
+                TelegramSender.sendMessage(token, chatId, base + extra);
+            }
+        });
     }
 
     private void deleteWebhookQuietly(String token) {
@@ -550,7 +579,6 @@ public final class TelegramCommandController {
 
     private Map<String, String> queryRunningRobloxMapRoot() {
         Map<String, String> map = new HashMap<String, String>();
-        Process p = null;
         try {
             String cmd = "for d in /proc/[0-9]*; do "
                     + "[ -r \"$d/cmdline\" ] || continue; "
@@ -562,89 +590,90 @@ public final class TelegramCommandController {
                     + "  oom=$(cat \"$d/oom_score_adj\" 2>/dev/null); "
                     + "  echo \"$pkg|PID:$pid • ${rss:-0}MB • OOM:${oom:-0}\";; "
                     + "esac; done";
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String line;
-                while ((line = br.readLine()) != null) {
+            RootShell.ExecResult res = RootShell.execText(cmd, 10L);
+            if (!res.timedOut && !res.output.isEmpty()) {
+                for (String line : res.output.split("\\r?\\n")) {
                     int idx = line.indexOf('|');
-                    if (idx > 0) {
+                    if (idx > 0 && line.startsWith("com.roblox.")) {
                         map.put(line.substring(0, idx).trim(), line.substring(idx + 1).trim());
                     }
                 }
             }
-            p.waitFor();
         } catch (Throwable ignored) {
-        } finally {
-            if (p != null) p.destroy();
         }
         return map;
     }
 
-    private void sendTabsManager(String token, String chatId) {
-        List<RobloxLauncher.RobloxApp> installed = RobloxLauncher.getSortedInstalledRobloxApps(service);
-        Map<String, String> running = queryRunningRobloxMapRoot();
-        SharedPreferences prefs = PrefsHelper.getPrefs(service);
-        String defPlace = prefs.getString("default_place_url", "");
+    private void sendTabsManager(final String token, final String chatId) {
+        runAsync(new Runnable() {
+            @Override
+            public void run() {
+                List<RobloxLauncher.RobloxApp> installed = RobloxLauncher.getSortedInstalledRobloxApps(service);
+                Map<String, String> running = queryRunningRobloxMapRoot();
+                SharedPreferences prefs = PrefsHelper.getPrefs(service);
+                String defPlace = prefs.getString("default_place_url", "");
 
-        if (installed.isEmpty()) {
-            TelegramSender.sendMessage(token, chatId, "⚠️ Không tìm thấy bản Roblox (`com.roblox.*`) nào được cài trên máy.");
-            return;
-        }
+                if (installed.isEmpty()) {
+                    TelegramSender.sendMessage(token, chatId, "⚠️ Không tìm thấy bản Roblox (<code>com.roblox.*</code>) nào được cài trên máy.");
+                    return;
+                }
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("<b>🎮 QUẢN LÝ CÁC TAB ROBLOX (").append(running.size()).append("/").append(installed.size()).append(" ĐANG CHẠY)</b>\n");
-        if (!defPlace.isEmpty()) {
-            sb.append("🔗 Server mặc định: <code>").append(PrefsHelper.escapeHtml(defPlace)).append("</code>\n");
-        }
-        sb.append("\n");
+                StringBuilder sb = new StringBuilder();
+                sb.append("<b>🎮 QUẢN LÝ CÁC TAB ROBLOX (").append(running.size()).append("/").append(installed.size()).append(" ĐANG CHẠY)</b>\n");
+                if (!defPlace.isEmpty()) {
+                    sb.append("🔗 Server mặc định: <code>").append(PrefsHelper.escapeHtml(defPlace)).append("</code>\n");
+                }
+                sb.append("\n");
 
-        JSONArray rows = new JSONArray();
-        for (int i = 0; i < installed.size(); i++) {
-            RobloxLauncher.RobloxApp app = installed.get(i);
-            int num = app.index;
-            String runInfo = running.get(app.packageName);
-            if (runInfo != null) {
-                sb.append("<b>#").append(num).append(" ").append(PrefsHelper.escapeHtml(app.label))
-                  .append("</b> 🟢 <code>").append(PrefsHelper.escapeHtml(app.packageName))
-                  .append("</code>\n   └ <code>").append(PrefsHelper.escapeHtml(runInfo)).append("</code>\n");
-            } else {
-                sb.append("<b>#").append(num).append(" ").append(PrefsHelper.escapeHtml(app.label))
-                  .append("</b> ⚪ <code>").append(PrefsHelper.escapeHtml(app.packageName))
-                  .append("</code> (Đang tắt)\n");
+                JSONArray rows = new JSONArray();
+                for (int i = 0; i < installed.size(); i++) {
+                    RobloxLauncher.RobloxApp app = installed.get(i);
+                    int num = app.index;
+                    String runInfo = running.get(app.packageName);
+                    if (runInfo != null) {
+                        sb.append("<b>#").append(num).append(" ").append(PrefsHelper.escapeHtml(app.label))
+                          .append("</b> 🟢 <code>").append(PrefsHelper.escapeHtml(app.packageName))
+                          .append("</code>\n   └ <code>").append(PrefsHelper.escapeHtml(runInfo)).append("</code>\n");
+                    } else {
+                        sb.append("<b>#").append(num).append(" ").append(PrefsHelper.escapeHtml(app.label))
+                          .append("</b> ⚪ <code>").append(PrefsHelper.escapeHtml(app.packageName))
+                          .append("</code> (Đang tắt)\n");
+                    }
+
+                    try {
+                        JSONArray row = new JSONArray();
+                        row.put(new JSONObject().put("text", "▶ #" + num).put("callback_data", "open:" + num));
+                        row.put(new JSONObject().put("text", "🍈 BF #" + num).put("callback_data", "bf:" + num));
+                        row.put(new JSONObject().put("text", "🔄 #" + num).put("callback_data", "restart:" + num));
+                        row.put(new JSONObject().put("text", "🛑 #" + num).put("callback_data", "stop:" + num));
+                        rows.put(row);
+                    } catch (Throwable ignored) {}
+                }
+
+                try {
+                    JSONArray bfRow = new JSONArray();
+                    bfRow.put(new JSONObject().put("text", "🍈 Mở All → Blox Fruits").put("callback_data", "bf:all"));
+                    bfRow.put(new JSONObject().put("text", "🪟 Xếp cửa sổ Home").put("callback_data", "float:all"));
+                    rows.put(bfRow);
+
+                    JSONArray allRow = new JSONArray();
+                    allRow.put(new JSONObject().put("text", "🚀 Mở tất cả").put("callback_data", "open:all"));
+                    allRow.put(new JSONObject().put("text", "🔄 Restart tất cả").put("callback_data", "restart:all"));
+                    allRow.put(new JSONObject().put("text", "🛑 Tắt tất cả").put("callback_data", "stop:all"));
+                    rows.put(allRow);
+
+                    JSONArray utilRow = new JSONArray();
+                    utilRow.put(new JSONObject().put("text", "📸 Chụp 4 Tab").put("callback_data", "shot_grid"));
+                    utilRow.put(new JSONObject().put("text", "↻ Làm mới").put("callback_data", "refresh_tabs"));
+                    rows.put(utilRow);
+
+                    JSONObject markup = new JSONObject().put("inline_keyboard", rows);
+                    TelegramSender.sendMessageWithMarkup(token, chatId, sb.toString(), markup.toString());
+                } catch (Throwable t) {
+                    TelegramSender.sendMessage(token, chatId, sb.toString());
+                }
             }
-
-            try {
-                JSONArray row = new JSONArray();
-                row.put(new JSONObject().put("text", "▶ #" + num).put("callback_data", "open:" + num));
-                row.put(new JSONObject().put("text", "🍈 BF #" + num).put("callback_data", "bf:" + num));
-                row.put(new JSONObject().put("text", "🔄 #" + num).put("callback_data", "restart:" + num));
-                row.put(new JSONObject().put("text", "🛑 #" + num).put("callback_data", "stop:" + num));
-                rows.put(row);
-            } catch (Throwable ignored) {}
-        }
-
-        try {
-            JSONArray bfRow = new JSONArray();
-            bfRow.put(new JSONObject().put("text", "🍈 Mở All → Blox Fruits").put("callback_data", "bf:all"));
-            bfRow.put(new JSONObject().put("text", "🪟 Xếp cửa sổ Home").put("callback_data", "float:all"));
-            rows.put(bfRow);
-
-            JSONArray allRow = new JSONArray();
-            allRow.put(new JSONObject().put("text", "🚀 Mở tất cả").put("callback_data", "open:all"));
-            allRow.put(new JSONObject().put("text", "🔄 Restart tất cả").put("callback_data", "restart:all"));
-            allRow.put(new JSONObject().put("text", "🛑 Tắt tất cả").put("callback_data", "stop:all"));
-            rows.put(allRow);
-
-            JSONArray utilRow = new JSONArray();
-            utilRow.put(new JSONObject().put("text", "📸 Chụp 4 Tab").put("callback_data", "shot_grid"));
-            utilRow.put(new JSONObject().put("text", "↻ Làm mới").put("callback_data", "refresh_tabs"));
-            rows.put(utilRow);
-
-            JSONObject markup = new JSONObject().put("inline_keyboard", rows);
-            TelegramSender.sendMessageWithMarkup(token, chatId, sb.toString(), markup.toString());
-        } catch (Throwable t) {
-            TelegramSender.sendMessage(token, chatId, sb.toString());
-        }
+        });
     }
 
     private void handleSetDefaultPlace(String rawText, String token, String chatId) {
@@ -672,96 +701,55 @@ public final class TelegramCommandController {
         TelegramSender.sendMessage(token, chatId, "✅ Đã lưu server mặc định:\n<code>" + PrefsHelper.escapeHtml(arg) + "</code>\nTừ giờ lệnh Mở / Restart tab sẽ tự vào thẳng server này!");
     }
 
-    private void handleTabControl(String action, String targetSpec, String customPlaceOrUrl, String token, String chatId) {
-        RobloxLauncher.ActionResult res = RobloxLauncher.executeAction(service, action, targetSpec, customPlaceOrUrl);
-        if (res.ok) {
-            String verb = "stop".equals(action) ? "🛑 Đã tắt"
-                    : ("float".equals(action) ? "🪟 Đã thu nhỏ thành cửa sổ nổi trên Home cho"
-                    : ("restart".equals(action) ? "🔄 Đã khởi động lại" : "▶️ Đã mở"));
-            StringBuilder msg = new StringBuilder();
-            msg.append("<b>").append(verb).append(" ").append(res.targets.size()).append(" bản Roblox:</b>\n");
-            for (RobloxLauncher.RobloxApp app : res.targets) {
-                msg.append("• <b>#").append(app.index).append(" ").append(PrefsHelper.escapeHtml(app.label))
-                   .append("</b> (<code>").append(PrefsHelper.escapeHtml(app.packageName)).append("</code>)\n");
+    private void handleTabControl(final String action, final String targetSpec, final String customPlaceOrUrl, final String token, final String chatId) {
+        runAsync(new Runnable() {
+            @Override
+            public void run() {
+                RobloxLauncher.ActionResult res = RobloxLauncher.executeAction(service, action, targetSpec, customPlaceOrUrl);
+                if (res.ok) {
+                    String verb = "stop".equals(action) ? "🛑 Đã tắt"
+                            : ("float".equals(action) ? "🪟 Đã thu nhỏ thành cửa sổ nổi trên Home cho"
+                            : ("restart".equals(action) ? "🔄 Đã khởi động lại" : "▶️ Đã mở"));
+                    StringBuilder msg = new StringBuilder();
+                    msg.append("<b>").append(verb).append(" ").append(res.targets.size()).append(" bản Roblox:</b>\n");
+                    for (RobloxLauncher.RobloxApp app : res.targets) {
+                        msg.append("• <b>#").append(app.index).append(" ").append(PrefsHelper.escapeHtml(app.label))
+                           .append("</b> (<code>").append(PrefsHelper.escapeHtml(app.packageName)).append("</code>)\n");
+                    }
+                    if (!"stop".equals(action) && res.deepLinkUri != null) {
+                        msg.append("🍈 Tự động vào: <b>").append(PrefsHelper.escapeHtml(RobloxLauncher.describeTargetGame(res.deepLinkUri))).append("</b>\n");
+                        msg.append("🔗 <code>").append(PrefsHelper.escapeHtml(res.deepLinkUri)).append("</code>\n");
+                    }
+                    if (res.freeformApplied) {
+                        msg.append("🪟 Đã sắp xếp dạng <b>cửa sổ nổi</b> trên màn hình chính.");
+                    }
+                    TelegramSender.sendMessage(token, chatId, msg.toString());
+                } else {
+                    TelegramSender.sendMessage(token, chatId, "⚠️ " + PrefsHelper.escapeHtml(res.message));
+                }
             }
-            if (!"stop".equals(action) && res.deepLinkUri != null) {
-                msg.append("🍈 Tự động vào: <b>").append(PrefsHelper.escapeHtml(RobloxLauncher.describeTargetGame(res.deepLinkUri))).append("</b>\n");
-                msg.append("🔗 <code>").append(PrefsHelper.escapeHtml(res.deepLinkUri)).append("</code>\n");
-            }
-            if (res.freeformApplied) {
-                msg.append("🪟 Đã sắp xếp dạng <b>cửa sổ nổi 2×2</b> trên màn hình chính.");
-            }
-            TelegramSender.sendMessage(token, chatId, msg.toString());
-        } else {
-            TelegramSender.sendMessage(token, chatId, "⚠️ " + PrefsHelper.escapeHtml(res.message));
-        }
+        });
     }
 
-    private void runRemoteFpsAndOomOptimize(int fps, String token, String chatId) {
-        int safeFps = Math.max(5, Math.min(120, fps));
-        PrefsHelper.getPrefs(service).edit().putInt("target_fps", safeFps).commit();
-
-        String script =
-                "/system/bin/device_config set_sync_disabled_for_tests persistent >/dev/null 2>&1; "
-                + "/system/bin/device_config put activity_manager max_phantom_processes 2147483647 >/dev/null 2>&1; "
-                + "/system/bin/device_config put activity_manager use_compaction false >/dev/null 2>&1; "
-                + "settings put global cached_apps_freezer disabled >/dev/null 2>&1; "
-                + "JSON='{\"DFIntTaskSchedulerTargetFps\":" + safeFps + ","
-                + "\"FFlagDebugDisableTelemetryEphemeralCounter\":true,"
-                + "\"FFlagDebugDisableTelemetryEventIngest\":true,"
-                + "\"FIntRomarkStartWithGraphicQualityLevel\":1,"
-                + "\"DFFlagTextureQualityOverrideEnabled\":true,"
-                + "\"DFIntTextureQualityOverride\":0,"
-                + "\"FIntFRMMinGrassDistance\":0,"
-                + "\"FIntFRMMaxGrassDistance\":0,"
-                + "\"FFlagGlobalWindRendering\":false}'; "
-                + "applied=0; "
-                + "for pkg in $(pm list packages | sed 's/^package://' | grep '^com\\.roblox\\.'); do "
-                + "  dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1; "
-                + "  cmd appops set $pkg RUN_IN_BACKGROUND allow >/dev/null 2>&1; "
-                + "  cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1; "
-                + "  if [ -d \"/data/data/$pkg\" ]; then "
-                + "    u=$(stat -c '%u' \"/data/data/$pkg\"); g=$(stat -c '%g' \"/data/data/$pkg\"); "
-                + "    for rel in files/ClientSettings files/exe/ClientSettings; do "
-                + "      mkdir -p \"/data/data/$pkg/$rel\"; "
-                + "      printf '%s\\n' \"$JSON\" > \"/data/data/$pkg/$rel/ClientAppSettings.json\"; "
-                + "      chmod 0644 \"/data/data/$pkg/$rel/ClientAppSettings.json\"; "
-                + "    done; "
-                + "    chown -R $u:$g \"/data/data/$pkg/files\" 2>/dev/null; "
-                + "    applied=$((applied+1)); "
-                + "  fi; "
-                + "done; "
-                + "locked=0; "
-                + "for d in /proc/[0-9]*; do "
-                + "  [ -r \"$d/cmdline\" ] || continue; "
-                + "  p=$(tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null | awk '{print $1}'); "
-                + "  case \"$p\" in com.roblox.*) echo -900 > \"$d/oom_score_adj\" 2>/dev/null; locked=$((locked+1));; esac; "
-                + "done; "
-                + "echo \"$applied|$locked\"";
-
-        Process p = null;
-        try {
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
-            String line = "";
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String l;
-                while ((l = br.readLine()) != null) line = l.trim();
+    private void runRemoteFpsAndOomOptimize(final int fps, final String token, final String chatId) {
+        runAsync(new Runnable() {
+            @Override
+            public void run() {
+                int safeFps = Math.max(5, Math.min(120, fps));
+                PrefsHelper.getPrefs(service).edit().putInt("target_fps", safeFps).commit();
+                RootShell.OptimizeResult res = RootShell.applySystemTweaksAndFps(safeFps);
+                if (res.ok) {
+                    TelegramSender.sendMessage(token, chatId,
+                            "⚡ <b>Đã tối ưu hệ thống thành công!</b>\n"
+                            + "• Cấu hình FastFlags (<b>" + safeFps + " FPS</b> + Low RAM): <b>" + res.appliedPackages + " bản Roblox</b>\n"
+                            + "• Đã khoá <code>oom_score_adj = -900</code> &amp; mở cgroup freezer: <b>" + res.lockedProcesses + " tiến trình đang chạy</b>\n"
+                            + "• Đã tắt Cached App Freezer, bật Freeform &amp; gỡ giới hạn Phantom Process.");
+                } else if (res.timedOut) {
+                    TelegramSender.sendMessage(token, chatId, "⚠️ Lệnh tối ưu Root bị quá thời gian chờ.");
+                } else {
+                    TelegramSender.sendMessage(token, chatId, "⚠️ Không thể thực thi tối ưu qua Root (mã " + res.exitCode + ").");
+                }
             }
-            int code = p.waitFor();
-            if (code == 0 && line.contains("|")) {
-                String[] sp = line.split("\\|");
-                TelegramSender.sendMessage(token, chatId,
-                        "⚡ <b>Đã tối ưu hệ thống thành công!</b>\n"
-                        + "• Cấu hình FastFlags (<b>" + safeFps + " FPS</b> + Low RAM): <b>" + sp[0] + " bản Roblox</b>\n"
-                        + "• Đã khoá <code>oom_score_adj = -900</code>: <b>" + sp[1] + " tiến trình đang chạy</b>\n"
-                        + "• Đã tắt Cached App Freezer &amp; giới hạn Phantom Process.");
-            } else {
-                TelegramSender.sendMessage(token, chatId, "⚠️ Không thể thực thi tối ưu qua Root (mã " + code + ").");
-            }
-        } catch (Throwable t) {
-            TelegramSender.sendMessage(token, chatId, "⚠️ Lỗi: " + PrefsHelper.escapeHtml(t.getMessage()));
-        } finally {
-            if (p != null) p.destroy();
-        }
+        });
     }
 }

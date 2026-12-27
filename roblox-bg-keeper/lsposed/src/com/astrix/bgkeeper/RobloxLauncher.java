@@ -5,8 +5,6 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -88,25 +86,19 @@ public final class RobloxLauncher {
         } catch (Throwable ignored) {}
 
         if (pkgs.isEmpty()) {
-            Process p = null;
             try {
-                p = Runtime.getRuntime().exec(new String[]{
-                        "su", "-c", "pm list packages | sed 's/^package://' | grep '^com\\.roblox\\.'"
-                });
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        line = line.trim();
+                RootShell.ExecResult res = RootShell.execText(
+                        "pm list packages 2>/dev/null | sed 's/^package://' | grep '^com\\.roblox\\.'", 10L);
+                if (!res.timedOut && !res.output.isEmpty()) {
+                    for (String rawLine : res.output.split("\\r?\\n")) {
+                        String line = rawLine.trim();
                         if (line.matches("^com\\.roblox\\.[a-zA-Z0-9._]+$") && !pkgLabels.containsKey(line)) {
                             pkgs.add(line);
                             pkgLabels.put(line, inferFriendlyLabel(line));
                         }
                     }
                 }
-                p.waitFor();
             } catch (Throwable ignored) {
-            } finally {
-                if (p != null) p.destroy();
             }
         }
 
@@ -255,13 +247,11 @@ public final class RobloxLauncher {
     private static int[] queryDisplayDimensionsRoot() {
         int w = 1080;
         int h = 2400;
-        Process p = null;
         try {
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", "wm size"});
-            int physW = 0, physH = 0, overW = 0, overH = 0;
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                String line;
-                while ((line = br.readLine()) != null) {
+            RootShell.ExecResult res = RootShell.execText("wm size 2>/dev/null", 8L);
+            if (!res.timedOut && !res.output.isEmpty()) {
+                int physW = 0, physH = 0, overW = 0, overH = 0;
+                for (String line : res.output.split("\\r?\\n")) {
                     Matcher m = Pattern.compile("(\\d+)x(\\d+)").matcher(line);
                     if (m.find()) {
                         int cw = Integer.parseInt(m.group(1));
@@ -275,43 +265,48 @@ public final class RobloxLauncher {
                         }
                     }
                 }
-            }
-            p.waitFor();
-            if (overW > 300 && overH > 300) {
-                w = overW;
-                h = overH;
-            } else if (physW > 300 && physH > 300) {
-                w = physW;
-                h = physH;
+                if (overW > 300 && overH > 300) {
+                    w = overW;
+                    h = overH;
+                } else if (physW > 300 && physH > 300) {
+                    w = physW;
+                    h = physH;
+                }
             }
         } catch (Throwable ignored) {
-        } finally {
-            if (p != null) p.destroy();
         }
         return new int[]{w, h};
     }
 
     /**
-     * Computes 2x2 grid rectangle [left, top, right, bottom] for slot 0..3 on the display.
+     * Computes grid rectangle [left, top, right, bottom] for freeform slots.
+     * Uses a 2x2 layout for <= 4 instances, and expands rows dynamically (up to 10 slots)
+     * when running with HyperFreeform so extra instances do not overlap slot #1.
      */
-    private static int[] computeSlotBounds(int slotIndex, int screenW, int screenH) {
-        int slot = ((slotIndex % 4) + 4) % 4;
+    private static int[] computeSlotBounds(int slotIndex, int totalInstalled, int screenW, int screenH) {
+        int totalSlots = Math.max(4, Math.min(10, totalInstalled));
+        int cols = 2;
+        int rows = Math.max(2, (totalSlots + cols - 1) / cols);
+        int slot = ((slotIndex % (cols * rows)) + (cols * rows)) % (cols * rows);
+
         int padX = Math.max(16, screenW / 54);
         int gapX = Math.max(16, screenW / 54);
         int topY = Math.max(160, (screenH * 9) / 100);
         int botY = Math.min(screenH - 120, (screenH * 91) / 100);
-        int gapY = Math.max(20, screenH / 80);
+        int gapY = Math.max(16, screenH / 90);
 
-        int midX = screenW / 2;
-        int midY = (topY + botY) / 2;
+        int col = slot % cols;
+        int row = slot / cols;
 
-        int col = slot % 2;
-        int row = slot / 2;
+        int usableW = screenW - (2 * padX) - ((cols - 1) * gapX);
+        int cellW = Math.max(200, usableW / cols);
+        int usableH = (botY - topY) - ((rows - 1) * gapY);
+        int cellH = Math.max(200, usableH / rows);
 
-        int left = (col == 0) ? padX : (midX + gapX / 2);
-        int right = (col == 0) ? (midX - gapX / 2) : (screenW - padX);
-        int top = (row == 0) ? topY : (midY + gapY / 2);
-        int bottom = (row == 0) ? (midY - gapY / 2) : botY;
+        int left = padX + col * (cellW + gapX);
+        int right = (col == cols - 1) ? (screenW - padX) : (left + cellW);
+        int top = topY + row * (cellH + gapY);
+        int bottom = (row == rows - 1) ? botY : (top + cellH);
         return new int[]{left, top, right, bottom};
     }
 
@@ -356,12 +351,12 @@ public final class RobloxLauncher {
         for (int i = 0; i < targets.size(); i++) {
             RobloxApp app = targets.get(i);
             String pkg = app.packageName;
-            int[] rect = computeSlotBounds(app.index - 1, dims[0], dims[1]);
+            int[] rect = computeSlotBounds(app.index - 1, installed.size(), dims[0], dims[1]);
 
             if ("stop".equals(action)) {
                 cmd.append("am force-stop '").append(pkg).append("' >/dev/null 2>&1; ");
             } else if ("float".equals(action)) {
-                // Re-open / move existing Roblox task onto Home as freeform floating window and snap to 2x2 grid
+                // Re-open / move existing Roblox task onto Home as freeform floating window and snap to grid
                 appendFreeformBringToFrontAndTile(cmd, pkg, rect);
                 if (i < targets.size() - 1) cmd.append("sleep 1; ");
             } else if ("restart".equals(action)) {
@@ -383,45 +378,45 @@ public final class RobloxLauncher {
         if (!"stop".equals(action)) {
             cmd.append("sleep 2; for d in /proc/[0-9]*; do [ -r \"$d/cmdline\" ] || continue; "
                     + "p=$(tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null | awk '{print $1}'); "
-                    + "case \"$p\" in com.roblox.*) echo -900 > \"$d/oom_score_adj\" 2>/dev/null;; esac; done; true");
+                    + "case \"$p\" in com.roblox.*) "
+                    + "echo -900 > \"$d/oom_score_adj\" 2>/dev/null; "
+                    + "uid=$(stat -c '%u' \"$d\" 2>/dev/null); pid=${d#/proc/}; "
+                    + "if [ -n \"$uid\" ]; then "
+                    + "[ -w \"/sys/fs/cgroup/uid_${uid}/pid_${pid}/cgroup.freeze\" ] && echo 0 > \"/sys/fs/cgroup/uid_${uid}/pid_${pid}/cgroup.freeze\" 2>/dev/null; "
+                    + "[ -w \"/sys/fs/cgroup/uid_${uid}/cgroup.freeze\" ] && echo 0 > \"/sys/fs/cgroup/uid_${uid}/cgroup.freeze\" 2>/dev/null; "
+                    + "fi;; esac; done; true");
         } else {
             cmd.append("true");
         }
 
-        Process p = null;
-        try {
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd.toString()});
-            int code = p.waitFor();
-            DeviceInfoCollector.scanRunningRobloxWithRoot();
-            if (code == 0) {
-                String verb;
-                if ("stop".equals(action)) {
-                    verb = "Đã tắt";
-                } else if ("float".equals(action)) {
-                    verb = "Đã thu nhỏ & xếp cửa sổ nổi trên Home cho";
-                } else if ("restart".equals(action)) {
-                    verb = "Đã khởi động lại";
-                } else {
-                    verb = "Đã mở";
-                }
-                StringBuilder summary = new StringBuilder();
-                summary.append(verb).append(" ").append(targets.size()).append(" bản Roblox");
-                if (deepLinkUri != null) {
-                    summary.append(" → ").append(describeTargetGame(deepLinkUri));
-                }
-                if (useFreeform && !"float".equals(action)) {
-                    summary.append(" (cửa sổ nổi 2×2 trên Home)");
-                }
-                return new ActionResult(true, summary.toString(), targets, deepLinkUri, 0, useFreeform);
+        long timeoutSec = Math.max(25L, targets.size() * 12L + 15L);
+        RootShell.ExecResult res = RootShell.execText(cmd.toString(), timeoutSec);
+        DeviceInfoCollector.scanRunningRobloxWithRoot();
+        if (!res.timedOut && res.exitCode == 0) {
+            String verb;
+            if ("stop".equals(action)) {
+                verb = "Đã tắt";
+            } else if ("float".equals(action)) {
+                verb = "Đã thu nhỏ & xếp cửa sổ nổi trên Home cho";
+            } else if ("restart".equals(action)) {
+                verb = "Đã khởi động lại";
+            } else {
+                verb = "Đã mở";
             }
-            return new ActionResult(false,
-                    "Lệnh Root thất bại (mã " + code + "). Kiểm tra quyền Superuser của Roblox BG Keeper.",
-                    targets, deepLinkUri, code, useFreeform);
-        } catch (Throwable t) {
-            return new ActionResult(false, "Lỗi gọi Root: " + t.getMessage(), targets, deepLinkUri, -1, useFreeform);
-        } finally {
-            if (p != null) p.destroy();
+            StringBuilder summary = new StringBuilder();
+            summary.append(verb).append(" ").append(targets.size()).append(" bản Roblox");
+            if (deepLinkUri != null) {
+                summary.append(" → ").append(describeTargetGame(deepLinkUri));
+            }
+            if (useFreeform && !"float".equals(action)) {
+                summary.append(" (cửa sổ nổi trên Home)");
+            }
+            return new ActionResult(true, summary.toString(), targets, deepLinkUri, 0, useFreeform);
         }
+        String errMsg = res.timedOut
+                ? "Lệnh Root quá thời gian chờ (" + timeoutSec + "s). Kiểm tra lại quyền Superuser."
+                : ("Lệnh Root thất bại (mã " + res.exitCode + "). Kiểm tra quyền Superuser của Roblox BG Keeper.");
+        return new ActionResult(false, errMsg, targets, deepLinkUri, res.exitCode, useFreeform);
     }
 
     public static void appendLaunchCommand(StringBuilder cmd, String pkg, String deepLinkUri, boolean freeform) {
@@ -440,7 +435,11 @@ public final class RobloxLauncher {
                .append(pkg)
                .append("' >/dev/null 2>&1); ");
         } else if (freeform) {
-            cmd.append("(am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n '")
+            cmd.append("cmp=$(cmd package resolve-activity --brief '").append(pkg)
+               .append("' 2>/dev/null | tail -n 1); ");
+            cmd.append("(if [ -n \"$cmp\" ] && echo \"$cmp\" | grep -q '/'; then ")
+               .append("am start --windowingMode 5 -n \"$cmp\" >/dev/null 2>&1; else false; fi || ")
+               .append("am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n '")
                .append(pkg)
                .append("/com.roblox.client.startup.LauncherAliasMain' >/dev/null 2>&1 || ")
                .append("am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p '")
@@ -452,9 +451,14 @@ public final class RobloxLauncher {
     }
 
     private static void appendResizeTaskToSlot(StringBuilder cmd, String pkg, int[] rect) {
+        String escapedPkg = pkg.replace(".", "\\.");
         cmd.append("sleep 2; ");
-        cmd.append("tid=$(am stack list 2>/dev/null | grep '").append(pkg)
-           .append("/' | sed -n 's/.*taskId=\\([0-9]*\\).*/\\1/p' | head -n 1); ");
+        // Support both Android 12-16 `dumpsys activity activities` (Task{... #123 ...}) and legacy `am stack list` (taskId=123)
+        cmd.append("tid=$(dumpsys activity activities 2>/dev/null | grep 'Task{' | grep -E '([:/ ]|^)")
+           .append(escapedPkg)
+           .append("([^a-zA-Z0-9._]|$)' | sed -n 's/.* #\\([0-9][0-9]*\\)[^0-9].*/\\1/p' | head -n 1); ");
+        cmd.append("if [ -z \"$tid\" ]; then tid=$(am stack list 2>/dev/null | grep '").append(pkg)
+           .append("/' | sed -n 's/.*taskId=\\([0-9][0-9]*\\).*/\\1/p' | head -n 1); fi; ");
         cmd.append("if [ -n \"$tid\" ]; then ")
            .append("am task resizeable \"$tid\" 2 >/dev/null 2>&1; ")
            .append("am task resize \"$tid\" ")
@@ -464,9 +468,12 @@ public final class RobloxLauncher {
     }
 
     private static void appendFreeformBringToFrontAndTile(StringBuilder cmd, String pkg, int[] rect) {
+        cmd.append("cmp=$(cmd package resolve-activity --brief '").append(pkg)
+           .append("' 2>/dev/null | tail -n 1); ");
         cmd.append("(am start --windowingMode 5 --activity-reorder-to-front -n '")
            .append(pkg)
            .append("/com.roblox.client.ActivityNativeMain' >/dev/null 2>&1 || ")
+           .append("( [ -n \"$cmp\" ] && echo \"$cmp\" | grep -q '/' && am start --windowingMode 5 --activity-reorder-to-front -n \"$cmp\" >/dev/null 2>&1 ) || ")
            .append("am start --windowingMode 5 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n '")
            .append(pkg)
            .append("/com.roblox.client.startup.LauncherAliasMain' >/dev/null 2>&1); ");

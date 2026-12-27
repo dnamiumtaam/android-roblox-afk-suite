@@ -55,7 +55,7 @@ public final class HookInit implements IXposedHookLoadPackage {
                     }
                 });
 
-                XposedBridge.hookAllMethods(strategyCls, "onMiuiFreeFormStasckAdded", new XC_MethodHook() {
+                XC_MethodHook onStackAddedHook = new XC_MethodHook() {
                     @Override
                     protected void beforeHookedMethod(MethodHookParam param) {
                         safeSetLimitFields(param.thisObject);
@@ -73,7 +73,9 @@ public final class HookInit implements IXposedHookLoadPackage {
                             param.setResult(null);
                         }
                     }
-                });
+                };
+                XposedBridge.hookAllMethods(strategyCls, "onMiuiFreeFormStasckAdded", onStackAddedHook);
+                XposedBridge.hookAllMethods(strategyCls, "onMiuiFreeFormStackAdded", onStackAddedHook);
 
                 XposedBridge.log(TAG + "Hooked MiuiFreeFormStackDisplayStrategy");
             } else {
@@ -94,7 +96,7 @@ public final class HookInit implements IXposedHookLoadPackage {
                             Object mapObj = XposedHelpers.getObjectField(
                                     param.thisObject, "mFreeFormActivityStacks");
                             int size = (mapObj instanceof Map) ? ((Map<?, ?>) mapObj).size() : 0;
-                            if (size <= MAX_FREEFORM) {
+                            if (size < MAX_FREEFORM) {
                                 param.setResult(null);
                             }
                         } catch (Throwable t) {

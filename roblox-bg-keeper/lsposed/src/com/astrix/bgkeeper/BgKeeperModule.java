@@ -88,11 +88,12 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
     private Handler mainHandler;
 
     private XSharedPreferences xPrefs;
-    private long lastPrefReloadMs = 0L;
+    private volatile long lastPrefReloadMs = 0L;
     private volatile boolean cfgKeepLifecycle = true;
     private volatile boolean cfgKeepFocus = true;
     private volatile boolean cfgKeepWakeLock = true;
     private volatile boolean cfgKeepScreenOn = false;
+    private volatile String cfgBrokerToken = "";
 
     private void refreshConfigIfNeeded() {
         long now = System.currentTimeMillis();
@@ -110,6 +111,7 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
             cfgKeepFocus = xPrefs.getBoolean("keep_focus", true);
             cfgKeepWakeLock = xPrefs.getBoolean("keep_wakelock", true);
             cfgKeepScreenOn = xPrefs.getBoolean("keep_screen_on", false);
+            cfgBrokerToken = xPrefs.getString(PrefsHelper.KEY_BROKER_TOKEN, "");
         } catch (Throwable ignored) {
         }
     }
@@ -131,7 +133,7 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
 
         refreshConfigIfNeeded();
         hookBaseActivityAndViews(lpparam.packageName, isMainProcess);
-        Log.i(TAG, "Initialized BgKeeper v2.5 in package: " + lpparam.packageName + " (main=" + isMainProcess + ")");
+        Log.i(TAG, "Initialized BgKeeper v2.7.0 in package: " + lpparam.packageName + " (main=" + isMainProcess + ")");
     }
 
     private void markActivityCalled(Object activity) {
@@ -203,18 +205,30 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
         Thread socketWorker = new Thread(new Runnable() {
             @Override
             public void run() {
+                long backoffMs = 3000L;
                 while (true) {
                     Socket sock = null;
+                    boolean connectedOk = false;
                     try {
+                        lastPrefReloadMs = 0L;
+                        refreshConfigIfNeeded();
                         sock = new Socket("127.0.0.1", RobloxFrameBroker.PORT);
                         sock.setTcpNoDelay(true);
                         DataOutputStream out = new DataOutputStream(sock.getOutputStream());
                         DataInputStream in = new DataInputStream(sock.getInputStream());
 
-                        out.writeUTF("HELLO");
+                        String tok = cfgBrokerToken;
+                        if (tok != null && !tok.isEmpty()) {
+                            out.writeUTF("HELLO2");
+                            out.writeUTF(tok);
+                        } else {
+                            out.writeUTF("HELLO");
+                        }
                         out.writeUTF(packageName);
                         out.writeInt(Process.myPid());
                         out.flush();
+                        connectedOk = true;
+                        backoffMs = 3000L;
 
                         while (!sock.isClosed()) {
                             String cmd = in.readUTF();
@@ -245,8 +259,11 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
                         }
                     }
                     try {
-                        Thread.sleep(3000L);
+                        Thread.sleep(backoffMs);
                     } catch (InterruptedException ignored) {
+                    }
+                    if (!connectedOk) {
+                        backoffMs = Math.min(12000L, backoffMs + 2000L);
                     }
                 }
             }
@@ -271,35 +288,53 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
                     synchronized (liveActivities) {
                         snapshot = new ArrayList<Activity>(liveActivities);
                     }
+                    List<View> decorViews = new ArrayList<View>(snapshot.size());
+                    boolean foundSurface = false;
                     for (Activity act : snapshot) {
                         if (act == null || act.isFinishing()) continue;
                         Window win = act.getWindow();
                         if (win == null) continue;
                         View decor = win.getDecorView();
                         if (decor == null) continue;
+                        decorViews.add(decor);
 
+                        int before = candidates.size();
                         collectValidSurfaces(decor, candidates);
-
-                        // TextureView fallback on UI thread if no SurfaceView
-                        if (candidates.isEmpty() && textureDirectResult.isEmpty()) {
-                            TextureView tv = findLargestTextureView(decor);
-                            if (tv != null && tv.isAvailable() && tv.getWidth() > 48 && tv.getHeight() > 48) {
-                                int tw = Math.max(240, (tv.getWidth() * safeScale) / 100);
-                                int th = Math.max(160, (tv.getHeight() * safeScale) / 100);
-                                Bitmap bmp = tv.getBitmap(tw, th);
-                                if (bmp != null) {
-                                    ByteArrayOutputStream bos = new ByteArrayOutputStream(96 * 1024);
-                                    bmp.compress(Bitmap.CompressFormat.JPEG, safeQual, bos);
-                                    bmp.recycle();
-                                    if (bos.size() > 0) {
-                                        textureDirectResult.add(bos.toByteArray());
-                                    }
-                                }
-                            }
+                        if (candidates.size() > before) {
+                            foundSurface = true;
                         }
 
                         if (decor.getWidth() > 48 && decor.getHeight() > 48) {
                             candidates.add(new CaptureCandidate(null, win, decor.getWidth(), decor.getHeight()));
+                        }
+                    }
+
+                    // TextureView fallback only after inspecting all activities for a SurfaceView
+                    if (!foundSurface && textureDirectResult.isEmpty()) {
+                        TextureView bestTv = null;
+                        long bestArea = 0L;
+                        for (View decor : decorViews) {
+                            TextureView tv = findLargestTextureView(decor);
+                            if (tv != null && tv.isAvailable() && tv.getWidth() > 48 && tv.getHeight() > 48) {
+                                long area = (long) tv.getWidth() * (long) tv.getHeight();
+                                if (bestTv == null || area > bestArea) {
+                                    bestTv = tv;
+                                    bestArea = area;
+                                }
+                            }
+                        }
+                        if (bestTv != null) {
+                            int tw = Math.max(240, (bestTv.getWidth() * safeScale) / 100);
+                            int th = Math.max(160, (bestTv.getHeight() * safeScale) / 100);
+                            Bitmap bmp = bestTv.getBitmap(tw, th);
+                            if (bmp != null) {
+                                ByteArrayOutputStream bos = new ByteArrayOutputStream(96 * 1024);
+                                bmp.compress(Bitmap.CompressFormat.JPEG, safeQual, bos);
+                                bmp.recycle();
+                                if (bos.size() > 0) {
+                                    textureDirectResult.add(bos.toByteArray());
+                                }
+                            }
                         }
                     }
                 } catch (Throwable ignored) {
@@ -562,8 +597,11 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     Activity act = (Activity) param.thisObject;
-                    if (cfgKeepLifecycle && !act.isFinishing() && checkAndMarkGameViewport(act) && getState(act).resumed) {
-                        param.setResult(Boolean.TRUE);
+                    if (cfgKeepLifecycle && !act.isFinishing()) {
+                        LifecycleState st = getState(act);
+                        if (st.isGameViewport && st.resumed) {
+                            param.setResult(Boolean.TRUE);
+                        }
                     }
                 }
             });

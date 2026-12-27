@@ -16,8 +16,6 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Toast;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -45,6 +43,7 @@ public final class MainActivity extends Activity {
         }
 
         requestNotificationPermissionIfNeeded();
+        RobloxFrameBroker.setExpectedToken(PrefsHelper.ensureBrokerToken(this));
         RobloxFrameBroker.ensureStarted();
 
         webView = new WebView(this);
@@ -112,7 +111,8 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface
         public String getInitState() {
-            SharedPreferences p = PrefsHelper.getPrefs(MainActivity.this);
+            SharedPreferences p = PrefsHelper.getPrivatePrefs(MainActivity.this);
+            SharedPreferences xp = PrefsHelper.getXposedPrefs(MainActivity.this);
             DeviceInfoCollector.Snapshot snap = DeviceInfoCollector.collect(MainActivity.this, false);
             boolean lsposedOk = PrefsHelper.isLSPosedActive(MainActivity.this);
 
@@ -122,10 +122,10 @@ public final class MainActivity extends Activity {
                     + "\"serviceRunning\":" + MonitorService.isRunning() + ","
                     + "\"sentCount\":" + MonitorService.getSentCount() + ","
                     + "\"config\":{"
-                    + "\"keepLifecycle\":" + p.getBoolean("keep_lifecycle", true) + ","
-                    + "\"keepFocus\":" + p.getBoolean("keep_focus", true) + ","
-                    + "\"keepWakeLock\":" + p.getBoolean("keep_wakelock", true) + ","
-                    + "\"keepScreenOn\":" + p.getBoolean("keep_screen_on", false) + ","
+                    + "\"keepLifecycle\":" + xp.getBoolean("keep_lifecycle", true) + ","
+                    + "\"keepFocus\":" + xp.getBoolean("keep_focus", true) + ","
+                    + "\"keepWakeLock\":" + xp.getBoolean("keep_wakelock", true) + ","
+                    + "\"keepScreenOn\":" + xp.getBoolean("keep_screen_on", false) + ","
                     + "\"targetFps\":" + p.getInt("target_fps", 12) + ","
                     + "\"botToken\":\"" + PrefsHelper.escapeJson(p.getString("bot_token", "")) + "\","
                     + "\"chatId\":\"" + PrefsHelper.escapeJson(p.getString("chat_id", "")) + "\","
@@ -183,12 +183,16 @@ public final class MainActivity extends Activity {
             int safeScale = Math.max(25, Math.min(100, imgScalePct));
             int safeQual = Math.max(30, Math.min(95, jpegQuality));
 
-            SharedPreferences p = PrefsHelper.getPrefs(MainActivity.this);
-            p.edit()
+            SharedPreferences xp = PrefsHelper.getXposedPrefs(MainActivity.this);
+            xp.edit()
                     .putBoolean("keep_lifecycle", keepLifecycle)
                     .putBoolean("keep_focus", keepFocus)
                     .putBoolean("keep_wakelock", keepWakeLock)
                     .putBoolean("keep_screen_on", keepScreenOn)
+                    .commit();
+
+            SharedPreferences p = PrefsHelper.getPrivatePrefs(MainActivity.this);
+            p.edit()
                     .putInt("target_fps", safeFps)
                     .putString("bot_token", botToken == null ? "" : botToken.trim())
                     .putString("chat_id", chatId == null ? "" : chatId.trim())
@@ -321,32 +325,24 @@ public final class MainActivity extends Activity {
                     List<String> installedPkgs = new java.util.ArrayList<String>();
                     Set<String> runningPkgs = new HashSet<String>();
 
-                    Process p = null;
-                    try {
-                        String cmd = "id; echo '---PKG---'; "
-                                + "pm list packages 2>/dev/null | sed 's/^package://' | grep '^com\\.roblox\\.'; "
-                                + "echo '---PROC---'; "
-                                + "for d in /proc/[0-9]*; do [ -r \"$d/cmdline\" ] || continue; "
-                                + "pk=$(tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null | awk '{print $1}'); "
-                                + "case \"$pk\" in com.roblox.*) case \"$pk\" in *:*) continue;; esac; echo \"$pk\";; esac; done";
-                        p = Runtime.getRuntime().exec(new String[]{"su", "-c", cmd});
+                    String cmd = "id; echo '---PKG---'; "
+                            + "pm list packages 2>/dev/null | sed 's/^package://' | grep '^com\\.roblox\\.'; "
+                            + "echo '---PROC---'; "
+                            + "for d in /proc/[0-9]*; do [ -r \"$d/cmdline\" ] || continue; "
+                            + "pk=$(tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null | awk '{print $1}'); "
+                            + "case \"$pk\" in com.roblox.*) case \"$pk\" in *:*) continue;; esac; echo \"$pk\";; esac; done";
+                    RootShell.ExecResult diagRes = RootShell.execText(cmd, 12L);
+                    if (!diagRes.timedOut && !diagRes.output.isEmpty()) {
                         int mode = 0;
-                        try (BufferedReader br = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
-                            String line;
-                            while ((line = br.readLine()) != null) {
-                                line = line.trim();
-                                if (line.isEmpty()) continue;
-                                if ("---PKG---".equals(line)) { mode = 1; continue; }
-                                if ("---PROC---".equals(line)) { mode = 2; continue; }
-                                if (mode == 0 && line.contains("uid=0")) rootOk = true;
-                                else if (mode == 1) installedPkgs.add(line);
-                                else if (mode == 2) runningPkgs.add(line);
-                            }
+                        for (String rawLine : diagRes.output.split("\\r?\\n")) {
+                            String line = rawLine.trim();
+                            if (line.isEmpty()) continue;
+                            if ("---PKG---".equals(line)) { mode = 1; continue; }
+                            if ("---PROC---".equals(line)) { mode = 2; continue; }
+                            if (mode == 0 && line.contains("uid=0")) rootOk = true;
+                            else if (mode == 1 && line.startsWith("com.roblox.")) installedPkgs.add(line);
+                            else if (mode == 2 && line.startsWith("com.roblox.")) runningPkgs.add(line);
                         }
-                        p.waitFor();
-                    } catch (Throwable ignored) {
-                    } finally {
-                        if (p != null) p.destroy();
                     }
 
                     rep.append(rootOk
@@ -407,7 +403,7 @@ public final class MainActivity extends Activity {
                             if (!MonitorService.isRunning()) {
                                 TelegramSender.UpdatesResponse probe = TelegramSender.getUpdates(token, -1L, 0);
                                 if (probe != null && probe.httpCode == 409) {
-                                    rep.append("\n   ❌ CẢNH BÁO 409: Bot này đang bị một app khác ('System Update') chiếm nhận tin nhắn! Hãy tạo Bot mới ở @BotFather.");
+                                    rep.append("\n   ❌ CẢNH BÁO 409: Bot Token đang bị một ứng dụng/tiến trình khác chiếm quyền nhận tin nhắn (getUpdates conflict)! Hãy dừng tiến trình cũ hoặc tạo Bot mới tại @BotFather.");
                                 }
                             }
                         } else {
@@ -428,73 +424,19 @@ public final class MainActivity extends Activity {
                 @Override
                 public void run() {
                     int safeFps = Math.max(5, Math.min(120, fps));
-                    String script =
-                            "/system/bin/device_config set_sync_disabled_for_tests persistent >/dev/null 2>&1; "
-                            + "/system/bin/device_config put activity_manager max_phantom_processes 2147483647 >/dev/null 2>&1; "
-                            + "/system/bin/device_config put activity_manager use_compaction false >/dev/null 2>&1; "
-                            + "settings put global cached_apps_freezer disabled >/dev/null 2>&1; "
-                            + "settings put global enable_freeform_support 1 >/dev/null 2>&1; "
-                            + "settings put global force_resizable_activities 1 >/dev/null 2>&1; "
-                            + "JSON='{\"DFIntTaskSchedulerTargetFps\":" + safeFps + ","
-                            + "\"FFlagDebugDisableTelemetryEphemeralCounter\":true,"
-                            + "\"FFlagDebugDisableTelemetryEventIngest\":true,"
-                            + "\"FIntRomarkStartWithGraphicQualityLevel\":1,"
-                            + "\"DFFlagTextureQualityOverrideEnabled\":true,"
-                            + "\"DFIntTextureQualityOverride\":0,"
-                            + "\"FIntFRMMinGrassDistance\":0,"
-                            + "\"FIntFRMMaxGrassDistance\":0,"
-                            + "\"FFlagGlobalWindRendering\":false}'; "
-                            + "applied=0; "
-                            + "for pkg in $(pm list packages | sed 's/^package://' | grep '^com\\.roblox\\.'); do "
-                            + "  dumpsys deviceidle whitelist +$pkg >/dev/null 2>&1; "
-                            + "  cmd appops set $pkg RUN_IN_BACKGROUND allow >/dev/null 2>&1; "
-                            + "  cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1; "
-                            + "  cmd appops set $pkg WAKE_LOCK allow >/dev/null 2>&1; "
-                            + "  if [ -d \"/data/data/$pkg\" ]; then "
-                            + "    u=$(stat -c '%u' \"/data/data/$pkg\"); g=$(stat -c '%g' \"/data/data/$pkg\"); "
-                            + "    for rel in files/ClientSettings files/exe/ClientSettings; do "
-                            + "      mkdir -p \"/data/data/$pkg/$rel\"; "
-                            + "      printf '%s\\n' \"$JSON\" > \"/data/data/$pkg/$rel/ClientAppSettings.json\"; "
-                            + "      chmod 0644 \"/data/data/$pkg/$rel/ClientAppSettings.json\"; "
-                            + "    done; "
-                            + "    chown -R $u:$g \"/data/data/$pkg/files\" 2>/dev/null; "
-                            + "    applied=$((applied+1)); "
-                            + "  fi; "
-                            + "done; "
-                            + "locked=0; "
-                            + "for d in /proc/[0-9]*; do "
-                            + "  [ -r \"$d/cmdline\" ] || continue; "
-                            + "  p=$(tr '\\0' ' ' < \"$d/cmdline\" 2>/dev/null | awk '{print $1}'); "
-                            + "  case \"$p\" in com.roblox.*) echo -900 > \"$d/oom_score_adj\" 2>/dev/null; locked=$((locked+1));; esac; "
-                            + "done; "
-                            + "echo \"OK: Đã tối ưu $applied package (${" + "safeFps" + "} FPS) & khoá OOM -900 cho $locked tiến trình.\"";
-
-                    // Fix shell message interpolation cleanly
-                    script = script.replace("${safeFps}", String.valueOf(safeFps));
-
-                    Process proc = null;
-                    try {
-                        proc = Runtime.getRuntime().exec(new String[]{"su", "-c", script});
-                        String outLine = "";
-                        try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
-                            String l;
-                            while ((l = br.readLine()) != null) {
-                                outLine = l;
-                            }
-                        }
-                        int code = proc.waitFor();
-                        DeviceInfoCollector.scanRunningRobloxWithRoot();
-                        if (code == 0 && !outLine.isEmpty()) {
-                            MonitorService.appendLog(outLine);
-                            toast(outLine);
-                        } else {
-                            MonitorService.appendLog("Không lấy được quyền Root (mã " + code + "). Hãy cấp quyền Root cho Roblox BG Keeper trong BakaSU/Magisk.");
-                            toast("Hãy cấp quyền Root cho app trong BakaSU/Magisk!");
-                        }
-                    } catch (Throwable t) {
-                        MonitorService.appendLog("Lỗi gọi Root: " + t.getMessage());
-                    } finally {
-                        if (proc != null) proc.destroy();
+                    RootShell.OptimizeResult res = RootShell.applySystemTweaksAndFps(safeFps);
+                    DeviceInfoCollector.scanRunningRobloxWithRoot();
+                    if (res.ok) {
+                        String msg = "OK: Đã tối ưu " + res.appliedPackages + " package (" + safeFps
+                                + " FPS) & khoá OOM -900 cho " + res.lockedProcesses + " tiến trình.";
+                        MonitorService.appendLog(msg);
+                        toast(msg);
+                    } else if (res.timedOut) {
+                        MonitorService.appendLog("Quá thời gian chờ Root khi tối ưu hệ thống.");
+                        toast("Quá thời gian chờ quyền Root!");
+                    } else {
+                        MonitorService.appendLog("Không lấy được quyền Root (mã " + res.exitCode + "). Hãy cấp quyền Root cho Roblox BG Keeper trong Magisk/KernelSU.");
+                        toast("Hãy cấp quyền Root cho app trong Magisk/KernelSU!");
                     }
                 }
             }).start();

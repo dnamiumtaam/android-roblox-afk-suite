@@ -6,6 +6,9 @@ import java.io.InputStream;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 import javax.net.ssl.HttpsURLConnection;
 
@@ -38,10 +41,7 @@ public final class TelegramSender {
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
 
-            String safeCaption = htmlCaption == null ? "" : htmlCaption;
-            if (safeCaption.length() > 1000) {
-                safeCaption = safeCaption.substring(0, 1000);
-            }
+            String safeCaption = truncateTelegramHtmlSafely(htmlCaption, 1000);
 
             try (DataOutputStream out = new DataOutputStream(conn.getOutputStream())) {
                 writeFormField(out, boundary, "chat_id", chatId.trim());
@@ -264,5 +264,71 @@ public final class TelegramSender {
         if (s == null) return "";
         s = s.replace('\n', ' ').trim();
         return s.length() > 140 ? s.substring(0, 140) + "..." : s;
+    }
+
+    /**
+     * Truncates Telegram HTML safely without cutting inside tags or HTML entities,
+     * and closes any still-open tags so Telegram never rejects the caption with HTTP 400.
+     */
+    static String truncateTelegramHtmlSafely(String html, int maxLen) {
+        if (html == null) return "";
+        if (html.length() <= maxLen) return html;
+
+        int softLimit = Math.max(0, maxLen - 32);
+        StringBuilder out = new StringBuilder(maxLen);
+        List<String> openTags = new ArrayList<String>();
+        int i = 0;
+        int n = html.length();
+
+        while (i < n && out.length() < softLimit) {
+            char c = html.charAt(i);
+            if (c == '<') {
+                int close = html.indexOf('>', i + 1);
+                if (close < 0) break;
+                String tag = html.substring(i, close + 1);
+                if (out.length() + tag.length() > softLimit) break;
+                out.append(tag);
+
+                String inner = tag.substring(1, tag.length() - 1).trim();
+                if (!inner.isEmpty() && !inner.endsWith("/")) {
+                    if (inner.startsWith("/")) {
+                        String closingName = inner.substring(1).trim().toLowerCase(Locale.ROOT);
+                        for (int k = openTags.size() - 1; k >= 0; k--) {
+                            if (openTags.get(k).equals(closingName)) {
+                                openTags.remove(k);
+                                break;
+                            }
+                        }
+                    } else {
+                        int sp = inner.indexOf(' ');
+                        String name = (sp > 0 ? inner.substring(0, sp) : inner).toLowerCase(Locale.ROOT);
+                        if (!name.isEmpty()) {
+                            openTags.add(name);
+                        }
+                    }
+                }
+                i = close + 1;
+            } else if (c == '&') {
+                int semi = html.indexOf(';', i + 1);
+                if (semi > i && semi - i <= 10) {
+                    String ent = html.substring(i, semi + 1);
+                    if (out.length() + ent.length() > softLimit) break;
+                    out.append(ent);
+                    i = semi + 1;
+                } else {
+                    out.append(c);
+                    i++;
+                }
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+
+        out.append("...");
+        for (int k = openTags.size() - 1; k >= 0; k--) {
+            out.append("</").append(openTags.get(k)).append(">");
+        }
+        return out.toString();
     }
 }

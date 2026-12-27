@@ -24,7 +24,6 @@ import android.os.PowerManager;
 import android.util.DisplayMetrics;
 
 import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -95,6 +94,7 @@ public final class MonitorService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        RobloxFrameBroker.setExpectedToken(PrefsHelper.ensureBrokerToken(this));
         RobloxFrameBroker.ensureStarted();
         executor = Executors.newSingleThreadScheduledExecutor();
         commandController = new TelegramCommandController(this);
@@ -365,7 +365,10 @@ public final class MonitorService extends Service {
                 String noTabMsg = (caption.isEmpty() ? "<b>📡 Roblox BG Keeper</b>\n" : (caption + "\n\n"))
                         + "ℹ️ <i>Roblox đang thu ẩn hoàn toàn dưới nền (tạm ngắt vẽ GPU). Hãy để các tab ở dạng Cửa sổ nổi (Freeform) để xem ảnh chuyển động thời gian thực.</i>";
                 TelegramSender.SendResult res = TelegramSender.sendMessage(token, chatId, noTabMsg);
-                appendLog("Roblox đang ẩn nền (0 khung hình vẽ mới) -> Đã gửi thông tin máy.");
+                recordResult(res, isManualTest);
+                if (res.ok) {
+                    appendLog("Roblox đang ẩn nền (0 khung hình vẽ mới) -> Đã gửi thông tin máy.");
+                }
                 return;
             }
 
@@ -388,7 +391,10 @@ public final class MonitorService extends Service {
                 String noTabMsg = (caption.isEmpty() ? "<b>📡 Roblox BG Keeper</b>\n" : (caption + "\n\n"))
                         + "ℹ️ <i>Roblox đang thu ẩn hoàn toàn dưới nền (tạm ngắt vẽ GPU). Hãy mở dạng Cửa sổ nổi để lấy ảnh thời gian thực.</i>";
                 TelegramSender.SendResult res = TelegramSender.sendMessage(token, chatId, noTabMsg);
-                appendLog("Roblox đang ẩn nền -> Đã gửi thông tin máy.");
+                recordResult(res, isManualTest);
+                if (res.ok) {
+                    appendLog("Roblox đang ẩn nền -> Đã gửi thông tin máy.");
+                }
                 return;
             }
 
@@ -407,7 +413,10 @@ public final class MonitorService extends Service {
                         + "⚠️ <i>Không chụp được khung hình (" + PrefsHelper.escapeHtml(mode)
                         + "). Kiểm tra quyền Root hoặc cấp lại quyền ghi màn hình.</i>";
                 TelegramSender.SendResult res = TelegramSender.sendMessage(token, chatId, fallbackMsg);
-                appendLog("Chụp ảnh trống -> Gửi thông tin máy: " + res.detail);
+                recordResult(res, isManualTest);
+                if (res.ok) {
+                    appendLog("Chụp ảnh trống -> Đã gửi thông tin máy dự phòng.");
+                }
             }
         } catch (Throwable t) {
             appendLog("Lỗi chu kỳ gửi: " + t.getMessage());
@@ -428,22 +437,11 @@ public final class MonitorService extends Service {
     }
 
     private byte[] captureViaRootScreencap(int scalePct, int jpegQuality) {
-        Process p = null;
         Bitmap raw = null;
         Bitmap scaled = null;
         try {
-            p = Runtime.getRuntime().exec(new String[]{"su", "-c", "screencap -p"});
-            ByteArrayOutputStream pngBuf = new ByteArrayOutputStream(512 * 1024);
-            try (InputStream in = p.getInputStream()) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    pngBuf.write(buf, 0, n);
-                }
-            }
-            p.waitFor();
-            byte[] pngBytes = pngBuf.toByteArray();
-            if (pngBytes.length < 100) return null;
+            byte[] pngBytes = RootShell.execBytes("screencap -p 2>/dev/null", 15L);
+            if (pngBytes == null || pngBytes.length < 100) return null;
 
             raw = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.length);
             if (raw == null) return null;
@@ -467,7 +465,6 @@ public final class MonitorService extends Service {
         } finally {
             if (scaled != null && scaled != raw) scaled.recycle();
             if (raw != null) raw.recycle();
-            if (p != null) p.destroy();
         }
     }
 
