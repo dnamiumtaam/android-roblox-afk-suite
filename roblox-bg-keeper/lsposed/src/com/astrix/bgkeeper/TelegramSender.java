@@ -3,16 +3,22 @@ package com.astrix.bgkeeper;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.net.ssl.HttpsURLConnection;
 
 public final class TelegramSender {
+    private static final int MAX_SEND_ATTEMPTS = 3;
+    private static final Pattern RETRY_AFTER_PAT = Pattern.compile("\"retry_after\"\\s*:\\s*(\\d+)");
+
     private TelegramSender() {}
 
     public static final class SendResult {
@@ -25,14 +31,141 @@ public final class TelegramSender {
         }
     }
 
+    public static final class PhotoItem {
+        public final byte[] jpegBytes;
+        public final String htmlCaption;
+        public final String filename;
+
+        public PhotoItem(byte[] jpegBytes, String htmlCaption, String filename) {
+            this.jpegBytes = jpegBytes;
+            this.htmlCaption = htmlCaption;
+            this.filename = (filename == null || filename.isEmpty()) ? "screen.jpg" : filename;
+        }
+    }
+
     public static SendResult sendPhoto(String botToken, String chatId, byte[] jpegBytes, String htmlCaption) {
         if (botToken == null || botToken.trim().isEmpty() || chatId == null || chatId.trim().isEmpty()) {
             return new SendResult(false, "Chưa nhập Bot Token hoặc Chat ID");
         }
-        String boundary = "----BgKeeperBoundary" + System.currentTimeMillis();
+        if (jpegBytes == null || jpegBytes.length == 0) {
+            return new SendResult(false, "Dữ liệu ảnh trống");
+        }
+
+        boolean useHtml = true;
+        SendResult last = new SendResult(false, "Lỗi không xác định");
+        for (int attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt++) {
+            AttemptOutcome out = sendPhotoOnce(botToken.trim(), chatId.trim(), jpegBytes, htmlCaption, useHtml);
+            if (out.ok) {
+                return new SendResult(true, "Đã gửi ảnh (" + (jpegBytes.length / 1024) + " KB)");
+            }
+            last = new SendResult(false, out.detail);
+
+            // Auto-fallback to plain text caption if Telegram rejects HTML entities
+            if (useHtml && out.httpCode == 400 && out.rawBody != null
+                    && out.rawBody.toLowerCase(Locale.ROOT).contains("parse entities")) {
+                useHtml = false;
+                continue;
+            }
+            if (attempt < MAX_SEND_ATTEMPTS && out.retryable) {
+                sleepBackoff(attempt, out.retryAfterSec);
+                continue;
+            }
+            break;
+        }
+        return last;
+    }
+
+    /**
+     * Sends 2..10 tab screenshots together in a single Telegram album (sendMediaGroup)
+     * to avoid chat spam and HTTP 429 rate limits.
+     */
+    public static SendResult sendMediaGroup(String botToken, String chatId, List<PhotoItem> items) {
+        if (botToken == null || botToken.trim().isEmpty() || chatId == null || chatId.trim().isEmpty()) {
+            return new SendResult(false, "Chưa nhập Bot Token hoặc Chat ID");
+        }
+        if (items == null || items.isEmpty()) {
+            return new SendResult(false, "Danh sách ảnh trống");
+        }
+        if (items.size() == 1) {
+            PhotoItem only = items.get(0);
+            return sendPhoto(botToken, chatId, only.jpegBytes, only.htmlCaption);
+        }
+
+        int count = Math.min(items.size(), 10);
+        long totalBytes = 0L;
+        for (int i = 0; i < count; i++) {
+            PhotoItem it = items.get(i);
+            if (it != null && it.jpegBytes != null) totalBytes += it.jpegBytes.length;
+        }
+
+        boolean useHtml = true;
+        SendResult last = new SendResult(false, "Lỗi gửi album");
+        for (int attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt++) {
+            AttemptOutcome out = sendMediaGroupOnce(botToken.trim(), chatId.trim(), items, count, useHtml);
+            if (out.ok) {
+                return new SendResult(true, "Đã gửi album " + count + " ảnh (" + (totalBytes / 1024L) + " KB)");
+            }
+            last = new SendResult(false, out.detail);
+
+            if (useHtml && out.httpCode == 400 && out.rawBody != null
+                    && out.rawBody.toLowerCase(Locale.ROOT).contains("parse entities")) {
+                useHtml = false;
+                continue;
+            }
+            if (attempt < MAX_SEND_ATTEMPTS && out.retryable) {
+                sleepBackoff(attempt, out.retryAfterSec);
+                continue;
+            }
+            break;
+        }
+        return last;
+    }
+
+    private static final class AttemptOutcome {
+        final boolean ok;
+        final int httpCode;
+        final boolean retryable;
+        final int retryAfterSec;
+        final String detail;
+        final String rawBody;
+
+        AttemptOutcome(boolean ok, int httpCode, boolean retryable, int retryAfterSec, String detail, String rawBody) {
+            this.ok = ok;
+            this.httpCode = httpCode;
+            this.retryable = retryable;
+            this.retryAfterSec = retryAfterSec;
+            this.detail = detail;
+            this.rawBody = rawBody;
+        }
+    }
+
+    private static AttemptOutcome sendPhotoOnce(
+            String token, String chatId, byte[] jpegBytes, String htmlCaption, boolean useHtml) {
+        String boundary = "----BgKeeperBoundary" + System.nanoTime();
         HttpsURLConnection conn = null;
         try {
-            URL url = new URL("https://api.telegram.org/bot" + botToken.trim() + "/sendPhoto");
+            String safeCaption = useHtml
+                    ? truncateTelegramHtmlSafely(htmlCaption, 1000)
+                    : stripHtmlTags(truncatePlainText(htmlCaption, 1000));
+
+            ByteArrayOutputStream payloadBuf = new ByteArrayOutputStream(jpegBytes.length + 2048);
+            DataOutputStream out = new DataOutputStream(payloadBuf);
+            writeFormField(out, boundary, "chat_id", chatId);
+            if (useHtml) {
+                writeFormField(out, boundary, "parse_mode", "HTML");
+            }
+            if (!safeCaption.isEmpty()) {
+                writeFormField(out, boundary, "caption", safeCaption);
+            }
+            out.writeBytes("--" + boundary + "\r\n");
+            out.writeBytes("Content-Disposition: form-data; name=\"photo\"; filename=\"screen.jpg\"\r\n");
+            out.writeBytes("Content-Type: image/jpeg\r\n\r\n");
+            out.write(jpegBytes);
+            out.writeBytes("\r\n--" + boundary + "--\r\n");
+            out.flush();
+            byte[] payload = payloadBuf.toByteArray();
+
+            URL url = new URL("https://api.telegram.org/bot" + token + "/sendPhoto");
             conn = (HttpsURLConnection) url.openConnection();
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(25000);
@@ -40,32 +173,109 @@ public final class TelegramSender {
             conn.setUseCaches(false);
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setFixedLengthStreamingMode(payload.length);
 
-            String safeCaption = truncateTelegramHtmlSafely(htmlCaption, 1000);
-
-            try (DataOutputStream out = new DataOutputStream(conn.getOutputStream())) {
-                writeFormField(out, boundary, "chat_id", chatId.trim());
-                writeFormField(out, boundary, "parse_mode", "HTML");
-                if (!safeCaption.isEmpty()) {
-                    writeFormField(out, boundary, "caption", safeCaption);
-                }
-
-                out.writeBytes("--" + boundary + "\r\n");
-                out.writeBytes("Content-Disposition: form-data; name=\"photo\"; filename=\"screen.jpg\"\r\n");
-                out.writeBytes("Content-Type: image/jpeg\r\n\r\n");
-                out.write(jpegBytes);
-                out.writeBytes("\r\n--" + boundary + "--\r\n");
-                out.flush();
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
             }
 
             int code = conn.getResponseCode();
             String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
             if (code >= 200 && code < 300) {
-                return new SendResult(true, "Đã gửi ảnh (" + (jpegBytes.length / 1024) + " KB)");
+                return new AttemptOutcome(true, code, false, 0, "OK", resp);
             }
-            return new SendResult(false, "HTTP " + code + ": " + trimError(resp));
+            boolean retryable = (code == 429 || code >= 500);
+            int retryAfter = (code == 429) ? parseRetryAfterSec(resp) : 0;
+            return new AttemptOutcome(false, code, retryable, retryAfter, "HTTP " + code + ": " + trimError(resp), resp);
         } catch (Throwable t) {
-            return new SendResult(false, "Lỗi mạng: " + t.getMessage());
+            return new AttemptOutcome(false, -1, true, 0, "Lỗi mạng: " + t.getMessage(), "");
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static AttemptOutcome sendMediaGroupOnce(
+            String token, String chatId, List<PhotoItem> items, int count, boolean useHtml) {
+        String boundary = "----BgKeeperAlbum" + System.nanoTime();
+        HttpsURLConnection conn = null;
+        try {
+            StringBuilder mediaJson = new StringBuilder("[");
+            int approxBytes = 4096;
+            int validIdx = 0;
+
+            for (int i = 0; i < count; i++) {
+                PhotoItem item = items.get(i);
+                if (item == null || item.jpegBytes == null || item.jpegBytes.length == 0) continue;
+                approxBytes += item.jpegBytes.length + 512;
+                if (validIdx > 0) mediaJson.append(",");
+                String attachName = "photo" + validIdx;
+                mediaJson.append("{\"type\":\"photo\",\"media\":\"attach://").append(attachName).append("\"");
+                String cap = useHtml
+                        ? truncateTelegramHtmlSafely(item.htmlCaption, 1000)
+                        : stripHtmlTags(truncatePlainText(item.htmlCaption, 1000));
+                if (!cap.isEmpty()) {
+                    mediaJson.append(",\"caption\":\"").append(PrefsHelper.escapeJson(cap)).append("\"");
+                    if (useHtml) {
+                        mediaJson.append(",\"parse_mode\":\"HTML\"");
+                    }
+                }
+                mediaJson.append("}");
+                validIdx++;
+            }
+            mediaJson.append("]");
+
+            if (validIdx == 0) {
+                return new AttemptOutcome(false, 0, false, 0, "Không có ảnh hợp lệ", "");
+            }
+
+            ByteArrayOutputStream payloadBuf = new ByteArrayOutputStream(approxBytes);
+            DataOutputStream out = new DataOutputStream(payloadBuf);
+            writeFormField(out, boundary, "chat_id", chatId);
+            writeFormField(out, boundary, "media", mediaJson.toString());
+
+            int partIdx = 0;
+            for (int i = 0; i < count; i++) {
+                PhotoItem item = items.get(i);
+                if (item == null || item.jpegBytes == null || item.jpegBytes.length == 0) continue;
+                String attachName = "photo" + partIdx;
+                String fname = item.filename.replace("\"", "_");
+                out.writeBytes("--" + boundary + "\r\n");
+                out.writeBytes("Content-Disposition: form-data; name=\"" + attachName + "\"; filename=\"" + fname + "\"\r\n");
+                out.writeBytes("Content-Type: image/jpeg\r\n\r\n");
+                out.write(item.jpegBytes);
+                out.writeBytes("\r\n");
+                partIdx++;
+            }
+            out.writeBytes("--" + boundary + "--\r\n");
+            out.flush();
+            byte[] payload = payloadBuf.toByteArray();
+
+            URL url = new URL("https://api.telegram.org/bot" + token + "/sendMediaGroup");
+            conn = (HttpsURLConnection) url.openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(35000);
+            conn.setDoOutput(true);
+            conn.setUseCaches(false);
+            conn.setRequestMethod("POST");
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setFixedLengthStreamingMode(payload.length);
+
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
+            if (code >= 200 && code < 300) {
+                return new AttemptOutcome(true, code, false, 0, "OK", resp);
+            }
+            boolean retryable = (code == 429 || code >= 500);
+            int retryAfter = (code == 429) ? parseRetryAfterSec(resp) : 0;
+            return new AttemptOutcome(false, code, retryable, retryAfter, "HTTP " + code + ": " + trimError(resp), resp);
+        } catch (Throwable t) {
+            return new AttemptOutcome(false, -1, true, 0, "Lỗi mạng: " + t.getMessage(), "");
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -79,9 +289,33 @@ public final class TelegramSender {
         if (botToken == null || botToken.trim().isEmpty() || chatId == null || chatId.trim().isEmpty()) {
             return new SendResult(false, "Chưa nhập Bot Token hoặc Chat ID");
         }
+        boolean useHtml = true;
+        SendResult last = new SendResult(false, "Lỗi gửi tin nhắn");
+        for (int attempt = 1; attempt <= MAX_SEND_ATTEMPTS; attempt++) {
+            AttemptOutcome out = sendMessageOnce(botToken.trim(), chatId.trim(), htmlText, replyMarkupJson, useHtml);
+            if (out.ok) {
+                return new SendResult(true, "Đã gửi tin nhắn Telegram");
+            }
+            last = new SendResult(false, out.detail);
+            if (useHtml && out.httpCode == 400 && out.rawBody != null
+                    && out.rawBody.toLowerCase(Locale.ROOT).contains("parse entities")) {
+                useHtml = false;
+                continue;
+            }
+            if (attempt < MAX_SEND_ATTEMPTS && out.retryable) {
+                sleepBackoff(attempt, out.retryAfterSec);
+                continue;
+            }
+            break;
+        }
+        return last;
+    }
+
+    private static AttemptOutcome sendMessageOnce(
+            String token, String chatId, String htmlText, String replyMarkupJson, boolean useHtml) {
         HttpsURLConnection conn = null;
         try {
-            URL url = new URL("https://api.telegram.org/bot" + botToken.trim() + "/sendMessage");
+            URL url = new URL("https://api.telegram.org/bot" + token + "/sendMessage");
             conn = (HttpsURLConnection) url.openConnection();
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(20000);
@@ -89,27 +323,38 @@ public final class TelegramSender {
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
 
+            String textToSend = useHtml
+                    ? (htmlText == null ? "" : htmlText)
+                    : stripHtmlTags(htmlText == null ? "" : htmlText);
+
             StringBuilder body = new StringBuilder();
-            body.append("chat_id=").append(URLEncoder.encode(chatId.trim(), "UTF-8"))
-                .append("&parse_mode=HTML")
+            body.append("chat_id=").append(URLEncoder.encode(chatId, "UTF-8"))
                 .append("&disable_web_page_preview=true")
-                .append("&text=").append(URLEncoder.encode(htmlText == null ? "" : htmlText, "UTF-8"));
+                .append("&text=").append(URLEncoder.encode(textToSend, "UTF-8"));
+            if (useHtml) {
+                body.append("&parse_mode=HTML");
+            }
             if (replyMarkupJson != null && !replyMarkupJson.isEmpty()) {
                 body.append("&reply_markup=").append(URLEncoder.encode(replyMarkupJson, "UTF-8"));
             }
 
             byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-            conn.getOutputStream().write(payload);
-            conn.getOutputStream().flush();
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
 
             int code = conn.getResponseCode();
             String resp = readStream(code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream());
             if (code >= 200 && code < 300) {
-                return new SendResult(true, "Đã gửi tin nhắn Telegram");
+                return new AttemptOutcome(true, code, false, 0, "OK", resp);
             }
-            return new SendResult(false, "HTTP " + code + ": " + trimError(resp));
+            boolean retryable = (code == 429 || code >= 500);
+            int retryAfter = (code == 429) ? parseRetryAfterSec(resp) : 0;
+            return new AttemptOutcome(false, code, retryable, retryAfter, "HTTP " + code + ": " + trimError(resp), resp);
         } catch (Throwable t) {
-            return new SendResult(false, "Lỗi mạng: " + t.getMessage());
+            return new AttemptOutcome(false, -1, true, 0, "Lỗi mạng: " + t.getMessage(), "");
         } finally {
             if (conn != null) conn.disconnect();
         }
@@ -128,8 +373,12 @@ public final class TelegramSender {
             conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
             String body = "callback_query_id=" + URLEncoder.encode(callbackId, "UTF-8")
                     + "&text=" + URLEncoder.encode(text == null ? "OK" : text, "UTF-8");
-            conn.getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
-            conn.getOutputStream().flush();
+            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
             conn.getResponseCode();
         } catch (Throwable ignored) {
         } finally {
@@ -210,8 +459,8 @@ public final class TelegramSender {
                     + "{\"command\":\"bf\",\"description\":\"Mở Roblox & tự vào Blox Fruits: /bf [1..4|all] [sea2|sea3|link]\"},"
                     + "{\"command\":\"float\",\"description\":\"Thu nhỏ & xếp cửa sổ nổi trên Home: /float [1..4|all|on|off]\"},"
                     + "{\"command\":\"tabs\",\"description\":\"Quản lý Bật / Vào BF / Restart / Tắt từng tab\"},"
-                    + "{\"command\":\"shot\",\"description\":\"Chụp ngay ảnh lưới 4 tab Roblox\"},"
-                    + "{\"command\":\"each\",\"description\":\"Chụp riêng từng ảnh mỗi tab Roblox\"},"
+                    + "{\"command\":\"shot\",\"description\":\"Chụp ngay ảnh lưới các tab Roblox\"},"
+                    + "{\"command\":\"each\",\"description\":\"Chụp riêng từng ảnh mỗi tab Roblox (Album)\"},"
                     + "{\"command\":\"screen\",\"description\":\"Chụp toàn màn hình điện thoại\"},"
                     + "{\"command\":\"status\",\"description\":\"Xem Pin, Nhiệt độ, RAM & tiến trình\"},"
                     + "{\"command\":\"join\",\"description\":\"Vào game bất kỳ: /join <số|all> <placeId|link>\"},"
@@ -229,12 +478,37 @@ public final class TelegramSender {
             conn.setRequestMethod("POST");
             conn.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8");
             String body = "commands=" + URLEncoder.encode(cmds, "UTF-8");
-            conn.getOutputStream().write(body.getBytes(StandardCharsets.UTF_8));
-            conn.getOutputStream().flush();
+            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
             conn.getResponseCode();
         } catch (Throwable ignored) {
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    static int parseRetryAfterSec(String body) {
+        if (body == null || body.isEmpty()) return 0;
+        Matcher m = RETRY_AFTER_PAT.matcher(body);
+        if (m.find()) {
+            try {
+                return Math.max(1, Math.min(15, Integer.parseInt(m.group(1))));
+            } catch (Throwable ignored) {
+            }
+        }
+        return 0;
+    }
+
+    private static void sleepBackoff(int attempt, int retryAfterSec) {
+        long ms = retryAfterSec > 0 ? (retryAfterSec * 1000L + 200L) : (attempt == 1 ? 1000L : 2500L);
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -264,6 +538,19 @@ public final class TelegramSender {
         if (s == null) return "";
         s = s.replace('\n', ' ').trim();
         return s.length() > 140 ? s.substring(0, 140) + "..." : s;
+    }
+
+    private static String truncatePlainText(String s, int maxLen) {
+        if (s == null) return "";
+        return s.length() <= maxLen ? s : (s.substring(0, Math.max(0, maxLen - 3)) + "...");
+    }
+
+    private static String stripHtmlTags(String html) {
+        if (html == null || html.isEmpty()) return "";
+        return html.replaceAll("<[^>]+>", "")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
     }
 
     /**

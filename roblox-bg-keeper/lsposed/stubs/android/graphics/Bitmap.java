@@ -17,5 +17,7 @@ public final class Bitmap {
     public boolean compress(CompressFormat format, int quality, OutputStream stream) { return false; }
     public int getWidth() { return 0; }
     public int getHeight() { return 0; }
+    public int getPixel(int x, int y) { return 0; }
+    public boolean isRecycled() { return false; }
     public void recycle() {}
 }

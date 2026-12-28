@@ -12,9 +12,9 @@ Bộ công cụ treo nhiều tab Roblox chạy ngầm trên Android (Root + Magi
 ## 1. Roblox BG Keeper (`roblox-bg-keeper`)
 
 ### Thành phần
-- **LSPosed Module & Control App (`roblox-bg-lsposed.apk`, `com.astrix.bgkeeper` v2.7.0)**:
+- **LSPosed Module & Control App (`roblox-bg-lsposed.apk`, `com.astrix.bgkeeper` v2.8.0)**:
   - Hook lifecycle các bản Roblox (`com.roblox.*` — bản gốc, VNG và các bản clone `clien2..4`, `client1..4`, `clienb..d`) để giữ trạng thái hoạt động khi thoát ra nền / thu nhỏ cửa sổ nổi.
-  - Chụp trực tiếp frame của từng cửa sổ Roblox qua `PixelCopy` (ghép lưới 4 tab hoặc gửi riêng từng tab) kèm thông số pin, nhiệt độ, RAM, trạng thái tiến trình về Telegram.
+  - Chụp trực tiếp frame của từng cửa sổ Roblox qua `PixelCopy` (tự lọc ảnh đen) và fallback raw framebuffer `screencap` cực nhanh (ghép lưới động 1–10 tab hoặc gửi album `sendMediaGroup`, tự retry khi lỗi mạng/429) kèm thông số pin, nhiệt độ, RAM, trạng thái tiến trình về Telegram.
   - Giao diện cấu hình WebView (`assets/panel.html`) mở trực tiếp từ launcher icon **Roblox BG Keeper**.
   - Điều khiển 2 chiều qua Telegram Bot:
     - `/menu` — Mở bảng nút điều khiển nhanh.
@@ -26,11 +26,11 @@ Bộ công cụ treo nhiều tab Roblox chạy ngầm trên Android (Root + Magi
     - `/join <số|all> <placeId|link>` & `/setplace` — Vào game bất kỳ hoặc lưu PlaceID / VIP Server mặc định.
     - `/fps <số>` — Áp dụng cấu hình giới hạn FPS / Low-RAM & khóa `oom_score_adj=-900`.
     - `/interval <giây>` · `/pause` · `/resume` — Chỉnh chu kỳ / tạm dừng / tiếp tục gửi báo cáo định kỳ.
-- **Magisk / KernelSU Module (`roblox-bg-keeper-magisk.zip`, v1.0.0)**:
+- **Magisk / KernelSU Module (`roblox-bg-keeper-magisk.zip`, v1.1.0)**:
   - Tắt Android 12+ Phantom Process Killer và Android 11+ Cached App Freezer / Compaction.
   - Bật `enable_freeform_support`, `force_resizable_activities`, `enable_non_resizable_multi_window`.
   - Whitelist Doze + cấp `RUN_IN_BACKGROUND` / `RUN_ANY_IN_BACKGROUND` / `WAKE_LOCK` cho các package khớp `magisk/packages.conf`.
-  - Vòng lặp daemon mỗi 15 giây khóa `oom_score_adj = -900` và giải phóng cgroup freezer cho tiến trình Roblox.
+  - Daemon **C11 native (`bin/bgkeeperd`, `aarch64`)** quét `/proc` trực tiếp bằng syscall không fork subshell mỗi 15 giây để khóa `oom_score_adj = -900` và giải phóng cgroup freezer (tự fallback về shell trên kiến trúc khác).
   - Kèm script `magisk/apply_lowram.sh [fps]` ghi `ClientAppSettings.json` giảm tải đồ họa & giới hạn FPS (mặc định 12 FPS).
 
 ### Cài đặt nhanh
@@ -84,7 +84,7 @@ android-roblox-afk-suite/
 ├── roblox-bg-keeper/
 │   ├── build_all.sh
 │   ├── lsposed/        # AndroidManifest, assets (panel.html, xposed_init), res, src, stubs
-│   └── magisk/         # module.prop, packages.conf, service.sh, apply_lowram.sh
+│   └── magisk/         # module.prop, packages.conf, bgkeeperd.c, service.sh, apply_lowram.sh
 └── hyperfreeform/
     ├── build.sh
     ├── AndroidManifest.xml

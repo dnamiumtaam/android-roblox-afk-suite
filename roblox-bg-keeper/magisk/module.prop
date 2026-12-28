@@ -1,6 +1,6 @@
 id=roblox_bg_keeper
 name=Roblox Multi-Instance Background Keeper
-version=v1.0.0
-versionCode=100
+version=v1.1.0
+versionCode=110
 author=Astrix
-description=Keeps multiple Roblox instances alive in background: disables cached freezer & phantom killer, enables multi-resume freeform, whitelists Doze, and locks oom_score_adj=-900.
+description=Keeps multiple Roblox instances alive in background with native C daemon (bgkeeperd): disables cached freezer & phantom killer, enables multi-resume freeform, whitelists Doze, and locks oom_score_adj=-900 with near-zero CPU usage.

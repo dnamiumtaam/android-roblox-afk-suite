@@ -10,7 +10,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
 import android.media.ImageReader;
@@ -21,6 +20,7 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 
 import java.io.ByteArrayOutputStream;
@@ -34,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MonitorService extends Service {
     public static final String ACTION_START = "com.astrix.bgkeeper.ACTION_START";
@@ -62,6 +63,9 @@ public final class MonitorService extends Service {
     private int captureW;
     private int captureH;
     private int captureDpi;
+    private volatile byte[] lastProjectionJpeg;
+    private volatile long lastProjectionTsMs = 0L;
+    private final AtomicBoolean manualCaptureQueued = new AtomicBoolean(false);
     private PowerManager.WakeLock serviceWakeLock;
 
     public static boolean isRunning() {
@@ -177,10 +181,17 @@ public final class MonitorService extends Service {
 
     public void triggerImmediateCapture(final String overrideMode) {
         if (executor == null) return;
+        if (!manualCaptureQueued.compareAndSet(false, true)) {
+            return;
+        }
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                performPushTick(true, overrideMode);
+                try {
+                    performPushTick(true, overrideMode);
+                } finally {
+                    manualCaptureQueued.set(false);
+                }
             }
         });
     }
@@ -376,6 +387,25 @@ public final class MonitorService extends Service {
                 List<RobloxFrameBroker.TabFrame> frames =
                         RobloxFrameBroker.captureAllRobloxFrames(scalePct, jpegQuality, true);
                 if (!frames.isEmpty()) {
+                    if (frames.size() >= 2) {
+                        List<TelegramSender.PhotoItem> album = new ArrayList<TelegramSender.PhotoItem>(frames.size());
+                        for (int i = 0; i < frames.size() && i < 10; i++) {
+                            RobloxFrameBroker.TabFrame tf = frames.get(i);
+                            String pidInfo = tf.pid > 0 ? ("PID " + tf.pid + " • ") : "";
+                            String tabHeader = "<b>🎮 Tab #" + (i + 1) + ":</b> <code>"
+                                    + PrefsHelper.escapeHtml(tf.packageName) + "</code> (" + pidInfo
+                                    + PrefsHelper.escapeHtml(tf.sourceTag) + ")";
+                            String itemCap = (i == 0 && !caption.isEmpty()) ? (tabHeader + "\n\n" + caption) : tabHeader;
+                            album.add(new TelegramSender.PhotoItem(tf.jpegBytes, itemCap, "tab_" + (i + 1) + ".jpg"));
+                        }
+                        TelegramSender.SendResult albumRes = TelegramSender.sendMediaGroup(token, chatId, album);
+                        if (albumRes.ok) {
+                            recordResult(albumRes, isManualTest);
+                            return;
+                        }
+                        appendLog("Gửi album lỗi (" + albumRes.detail + ") -> chuyển sang gửi từng ảnh...");
+                    }
+
                     for (int i = 0; i < frames.size(); i++) {
                         RobloxFrameBroker.TabFrame tf = frames.get(i);
                         String pidInfo = tf.pid > 0 ? ("PID " + tf.pid + " • ") : "";
@@ -385,6 +415,9 @@ public final class MonitorService extends Service {
                         String itemCap = (i == 0 && !caption.isEmpty()) ? (tabHeader + "\n\n" + caption) : tabHeader;
                         TelegramSender.SendResult res = TelegramSender.sendPhoto(token, chatId, tf.jpegBytes, itemCap);
                         recordResult(res, isManualTest);
+                        if (i < frames.size() - 1) {
+                            try { Thread.sleep(350L); } catch (InterruptedException ignored) { break; }
+                        }
                     }
                     return;
                 }
@@ -437,35 +470,7 @@ public final class MonitorService extends Service {
     }
 
     private byte[] captureViaRootScreencap(int scalePct, int jpegQuality) {
-        Bitmap raw = null;
-        Bitmap scaled = null;
-        try {
-            byte[] pngBytes = RootShell.execBytes("screencap -p 2>/dev/null", 15L);
-            if (pngBytes == null || pngBytes.length < 100) return null;
-
-            raw = BitmapFactory.decodeByteArray(pngBytes, 0, pngBytes.length);
-            if (raw == null) return null;
-
-            Bitmap target = raw;
-            if (scalePct < 100) {
-                int nw = Math.max(240, (raw.getWidth() * scalePct) / 100);
-                int nh = Math.max(240, (raw.getHeight() * scalePct) / 100);
-                scaled = Bitmap.createScaledBitmap(raw, nw, nh, true);
-                if (scaled != null) {
-                    target = scaled;
-                }
-            }
-
-            ByteArrayOutputStream jpgOut = new ByteArrayOutputStream(128 * 1024);
-            target.compress(Bitmap.CompressFormat.JPEG, jpegQuality, jpgOut);
-            return jpgOut.toByteArray();
-        } catch (Throwable t) {
-            appendLog("Root screencap lỗi: " + t.getMessage());
-            return null;
-        } finally {
-            if (scaled != null && scaled != raw) scaled.recycle();
-            if (raw != null) raw.recycle();
-        }
+        return RobloxFrameBroker.captureFullScreenJpegRoot(scalePct, jpegQuality);
     }
 
     private byte[] captureViaMediaProjection(int jpegQuality) {
@@ -477,9 +482,17 @@ public final class MonitorService extends Service {
             for (int attempt = 0; attempt < 5; attempt++) {
                 img = imageReader.acquireLatestImage();
                 if (img != null) break;
-                Thread.sleep(120L);
+                Thread.sleep(100L);
             }
-            if (img == null) return null;
+            if (img == null) {
+                // Static screen produces no new buffer; reuse last valid frame if fresh (< 10 min)
+                byte[] cached = lastProjectionJpeg;
+                if (cached != null && cached.length > 200
+                        && (SystemClock.elapsedRealtime() - lastProjectionTsMs) < 600_000L) {
+                    return cached;
+                }
+                return null;
+            }
 
             int w = img.getWidth();
             int h = img.getHeight();
@@ -505,9 +518,23 @@ public final class MonitorService extends Service {
                 target = cropped;
             }
 
+            if (RobloxFrameBroker.isLikelyBlankBitmap(target)) {
+                byte[] cached = lastProjectionJpeg;
+                if (cached != null && cached.length > 200
+                        && (SystemClock.elapsedRealtime() - lastProjectionTsMs) < 600_000L) {
+                    return cached;
+                }
+                return null;
+            }
+
             ByteArrayOutputStream jpgOut = new ByteArrayOutputStream(128 * 1024);
             target.compress(Bitmap.CompressFormat.JPEG, jpegQuality, jpgOut);
-            return jpgOut.toByteArray();
+            byte[] jpg = jpgOut.toByteArray();
+            if (jpg.length > 200) {
+                lastProjectionJpeg = jpg;
+                lastProjectionTsMs = SystemClock.elapsedRealtime();
+            }
+            return jpg;
         } catch (Throwable t) {
             appendLog("MediaProjection lỗi khung hình: " + t.getMessage());
             return null;
@@ -521,6 +548,8 @@ public final class MonitorService extends Service {
     }
 
     private void releaseProjection() {
+        lastProjectionJpeg = null;
+        lastProjectionTsMs = 0L;
         try {
             if (virtualDisplay != null) {
                 virtualDisplay.release();

@@ -1,11 +1,40 @@
 package com.astrix.bgkeeper;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantLock;
 
 public final class RootShell {
+    private static final int MAX_TEXT_BYTES = 2 * 1024 * 1024;
+    private static final int MAX_RAW_BYTES = 40 * 1024 * 1024;
+
+    private static final ReentrantLock persistentLock = new ReentrantLock();
+    private static final AtomicLong cmdSeq = new AtomicLong(1L);
+    private static final ExecutorService suReaderPool = Executors.newSingleThreadExecutor(new ThreadFactory() {
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "BgKeeper-SuPersistentReader");
+            t.setDaemon(true);
+            return t;
+        }
+    });
+
+    private static Process persistentProc;
+    private static OutputStream persistentIn;
+    private static BufferedReader persistentOut;
+
     private RootShell() {}
 
     public static final class ExecResult {
@@ -20,7 +49,157 @@ public final class RootShell {
         }
     }
 
+    /**
+     * Executes a root shell command using a warm persistent `su` session to avoid
+     * repeated su fork/SELinux/Magisk-log overhead. Falls back automatically to a
+     * one-off `su -c` if the persistent session is busy or unavailable.
+     */
     public static ExecResult execText(String script, long timeoutSec) {
+        if (script == null) {
+            return new ExecResult(-1, false, "");
+        }
+        boolean acquired = false;
+        try {
+            acquired = persistentLock.tryLock(250L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        if (acquired) {
+            try {
+                ExecResult res = execTextPersistentLocked(script, timeoutSec);
+                if (res != null) {
+                    return res;
+                }
+            } finally {
+                persistentLock.unlock();
+            }
+        }
+        return execTextDirect(script, timeoutSec);
+    }
+
+    private static boolean ensurePersistentSessionLocked() {
+        try {
+            if (persistentProc != null && persistentIn != null && persistentOut != null) {
+                try {
+                    persistentProc.exitValue();
+                    closePersistentLocked();
+                } catch (IllegalThreadStateException alive) {
+                    return true;
+                }
+            }
+            ProcessBuilder pb = new ProcessBuilder("su");
+            pb.redirectErrorStream(true);
+            Process p = pb.start();
+            OutputStream in = p.getOutputStream();
+            BufferedReader out = new BufferedReader(
+                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8), 16384);
+            persistentProc = p;
+            persistentIn = in;
+            persistentOut = out;
+            return true;
+        } catch (Throwable ignored) {
+            closePersistentLocked();
+            return false;
+        }
+    }
+
+    private static void closePersistentLocked() {
+        try { if (persistentIn != null) persistentIn.close(); } catch (Throwable ignored) {}
+        try { if (persistentOut != null) persistentOut.close(); } catch (Throwable ignored) {}
+        try { if (persistentProc != null) persistentProc.destroyForcibly(); } catch (Throwable ignored) {}
+        persistentIn = null;
+        persistentOut = null;
+        persistentProc = null;
+    }
+
+    private static ExecResult execTextPersistentLocked(String script, long timeoutSec) {
+        if (!ensurePersistentSessionLocked()) {
+            return null;
+        }
+        final long id = cmdSeq.getAndIncrement();
+        final String markerPrefix = "__BGK_END_" + id + "__:";
+        final BufferedReader reader = persistentOut;
+        final StringBuilder collected = new StringBuilder(4096);
+
+        try {
+            String wrapped = "( " + script + " ) 2>&1\n"
+                    + "printf '\\n" + markerPrefix + "%d\\n' $?\n";
+            persistentIn.write(wrapped.getBytes(StandardCharsets.UTF_8));
+            persistentIn.flush();
+        } catch (Throwable t) {
+            closePersistentLocked();
+            return null;
+        }
+
+        Future<Integer> readFuture = suReaderPool.submit(new Callable<Integer>() {
+            @Override
+            public Integer call() throws Exception {
+                int totalChars = 0;
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (line.startsWith(markerPrefix)) {
+                        String codeStr = line.substring(markerPrefix.length()).trim();
+                        try {
+                            return Integer.parseInt(codeStr);
+                        } catch (Throwable ignored) {
+                            return 0;
+                        }
+                    }
+                    int idx = line.indexOf(markerPrefix);
+                    if (idx >= 0) {
+                        if (idx > 0 && totalChars < MAX_TEXT_BYTES) {
+                            synchronized (collected) {
+                                collected.append(line, 0, idx);
+                            }
+                            totalChars += idx;
+                        }
+                        String codeStr = line.substring(idx + markerPrefix.length()).trim();
+                        try {
+                            return Integer.parseInt(codeStr);
+                        } catch (Throwable ignored) {
+                            return 0;
+                        }
+                    }
+                    if (totalChars < MAX_TEXT_BYTES) {
+                        synchronized (collected) {
+                            if (collected.length() > 0) {
+                                collected.append('\n');
+                            }
+                            collected.append(line);
+                        }
+                        totalChars += line.length() + 1;
+                    }
+                }
+                return null; // EOF before sentinel
+            }
+        });
+
+        try {
+            Integer rc = readFuture.get(Math.max(2L, timeoutSec), TimeUnit.SECONDS);
+            if (rc == null) {
+                closePersistentLocked();
+                return null;
+            }
+            String outStr;
+            synchronized (collected) {
+                outStr = collected.toString();
+            }
+            return new ExecResult(rc.intValue(), false, outStr);
+        } catch (TimeoutException te) {
+            readFuture.cancel(true);
+            closePersistentLocked();
+            String partial;
+            synchronized (collected) {
+                partial = collected.toString();
+            }
+            return new ExecResult(-1, true, partial);
+        } catch (Throwable t) {
+            readFuture.cancel(true);
+            closePersistentLocked();
+            return null;
+        }
+    }
+
+    public static ExecResult execTextDirect(String script, long timeoutSec) {
         Process p = null;
         try {
             ProcessBuilder pb = new ProcessBuilder("su", "-c", script);
@@ -33,13 +212,12 @@ public final class RootShell {
                 @Override
                 public void run() {
                     try {
-                        byte[] buf = new byte[4096];
+                        byte[] buf = new byte[8192];
                         int n;
                         int total = 0;
-                        final int maxBytes = 2 * 1024 * 1024;
                         while ((n = in.read(buf)) != -1) {
-                            if (total < maxBytes) {
-                                int toWrite = Math.min(n, maxBytes - total);
+                            if (total < MAX_TEXT_BYTES) {
+                                int toWrite = Math.min(n, MAX_TEXT_BYTES - total);
                                 bufOut.write(buf, 0, toWrite);
                                 total += toWrite;
                             }
@@ -79,7 +257,7 @@ public final class RootShell {
                 @Override
                 public void run() {
                     try {
-                        byte[] drain = new byte[1024];
+                        byte[] drain = new byte[2048];
                         while (errStream.read(drain) != -1) {
                             // discard stderr to avoid pipe buffer deadlock
                         }
@@ -91,18 +269,17 @@ public final class RootShell {
             errDrainer.start();
 
             final InputStream in = p.getInputStream();
-            final ByteArrayOutputStream outBuf = new ByteArrayOutputStream(512 * 1024);
+            final ByteArrayOutputStream outBuf = new ByteArrayOutputStream(1024 * 1024);
             Thread outReader = new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        byte[] buf = new byte[16384];
+                        byte[] buf = new byte[65536];
                         int n;
                         int total = 0;
-                        final int maxBytes = 24 * 1024 * 1024;
                         while ((n = in.read(buf)) != -1) {
-                            if (total < maxBytes) {
-                                int toWrite = Math.min(n, maxBytes - total);
+                            if (total < MAX_RAW_BYTES) {
+                                int toWrite = Math.min(n, MAX_RAW_BYTES - total);
                                 outBuf.write(buf, 0, toWrite);
                                 total += toWrite;
                             }

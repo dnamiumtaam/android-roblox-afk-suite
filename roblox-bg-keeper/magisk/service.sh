@@ -2,6 +2,7 @@
 MODDIR=${0%/*}
 CONF="$MODDIR/packages.conf"
 LOG="$MODDIR/daemon.log"
+DAEMON="$MODDIR/bin/bgkeeperd"
 
 # Wait until boot completes
 while [ "$(getprop sys.boot_completed)" != "1" ]; do
@@ -26,6 +27,12 @@ settings put global force_resizable_activities 1 >/dev/null 2>&1
 settings put global enable_non_resizable_multi_window 1 >/dev/null 2>&1
 setprop persist.sys.fflag.override.settings_enable_monitor_phantom_procs false >/dev/null 2>&1
 
+# 4. Prefer zero-fork native C daemon (aarch64) if compatible on this device
+if [ -x "$DAEMON" ] && "$DAEMON" --version >/dev/null 2>&1; then
+    exec "$DAEMON" "$MODDIR" --interval 15
+fi
+
+# Fallback shell loop (for non-arm64 architectures or uncompiled setups)
 whitelist_packages() {
     [ -f "$CONF" ] || return
     PKG_LIST=$(pm list packages 2>/dev/null | sed 's/^package://')
@@ -49,7 +56,6 @@ whitelist_packages() {
 whitelist_packages
 LOOP_COUNT=0
 
-# 4. Continuous OOM & Freezer protection loop
 while true; do
     if [ -f "$CONF" ]; then
         for pid_dir in /proc/[0-9]*; do
@@ -68,7 +74,6 @@ while true; do
                         if [ -w "$pid_dir/oom_score_adj" ]; then
                             echo -900 > "$pid_dir/oom_score_adj" 2>/dev/null
                         fi
-                        # Unfreeze if OEM ROM placed process into cgroup v2 freezer (use actual app UID)
                         uid=$(stat -c '%u' "$pid_dir" 2>/dev/null)
                         if [ -n "$uid" ]; then
                             if [ -w "/sys/fs/cgroup/uid_${uid}/pid_${pid}/cgroup.freeze" ]; then

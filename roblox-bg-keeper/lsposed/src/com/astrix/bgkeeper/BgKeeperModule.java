@@ -9,6 +9,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PowerManager;
 import android.os.Process;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.PixelCopy;
 import android.view.Surface;
@@ -133,7 +134,7 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
 
         refreshConfigIfNeeded();
         hookBaseActivityAndViews(lpparam.packageName, isMainProcess);
-        Log.i(TAG, "Initialized BgKeeper v2.7.0 in package: " + lpparam.packageName + " (main=" + isMainProcess + ")");
+        Log.i(TAG, "Initialized BgKeeper v2.8.0 in package: " + lpparam.packageName + " (main=" + isMainProcess + ")");
     }
 
     private void markActivityCalled(Object activity) {
@@ -275,6 +276,7 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
     private byte[] captureRobloxViewportLive(final int scalePct, final int jpegQuality) {
         final int safeScale = Math.max(25, Math.min(100, scalePct));
         final int safeQual = Math.max(30, Math.min(95, jpegQuality));
+        final long deadlineMs = SystemClock.elapsedRealtime() + 2800L;
 
         final List<CaptureCandidate> candidates = new ArrayList<CaptureCandidate>();
         final List<byte[]> textureDirectResult = new ArrayList<byte[]>(1);
@@ -324,15 +326,19 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
                             }
                         }
                         if (bestTv != null) {
-                            int tw = Math.max(240, (bestTv.getWidth() * safeScale) / 100);
-                            int th = Math.max(160, (bestTv.getHeight() * safeScale) / 100);
-                            Bitmap bmp = bestTv.getBitmap(tw, th);
+                            int[] sz = computeScaledSize(bestTv.getWidth(), bestTv.getHeight(), safeScale);
+                            Bitmap bmp = bestTv.getBitmap(sz[0], sz[1]);
                             if (bmp != null) {
-                                ByteArrayOutputStream bos = new ByteArrayOutputStream(96 * 1024);
-                                bmp.compress(Bitmap.CompressFormat.JPEG, safeQual, bos);
-                                bmp.recycle();
-                                if (bos.size() > 0) {
-                                    textureDirectResult.add(bos.toByteArray());
+                                try {
+                                    if (!isLikelyBlankBitmap(bmp)) {
+                                        ByteArrayOutputStream bos = new ByteArrayOutputStream(96 * 1024);
+                                        bmp.compress(Bitmap.CompressFormat.JPEG, safeQual, bos);
+                                        if (bos.size() > 200) {
+                                            textureDirectResult.add(bos.toByteArray());
+                                        }
+                                    }
+                                } finally {
+                                    bmp.recycle();
                                 }
                             }
                         }
@@ -347,7 +353,7 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
         if (Looper.getMainLooper() != null && mainHandler != null) {
             mainHandler.post(uiInspector);
             try {
-                uiLatch.await(1300L, TimeUnit.MILLISECONDS);
+                uiLatch.await(800L, TimeUnit.MILLISECONDS);
             } catch (InterruptedException ignored) {
             }
         } else {
@@ -372,21 +378,87 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
             }
         });
 
+        int tried = 0;
         for (CaptureCandidate cand : candidates) {
-            int tw = Math.max(240, (cand.width * safeScale) / 100);
-            int th = Math.max(160, (cand.height * safeScale) / 100);
+            if (tried >= 3) break;
+            long remainingMs = deadlineMs - SystemClock.elapsedRealtime();
+            if (remainingMs < 250L) break;
+            long waitMs = Math.min(1200L, remainingMs);
+
+            int[] sz = computeScaledSize(cand.width, cand.height, safeScale);
             byte[] jpg;
             if (cand.surface != null) {
                 if (!cand.surface.isValid()) continue;
-                jpg = pixelCopySurfaceToJpeg(cand.surface, tw, th, safeQual);
+                tried++;
+                jpg = pixelCopySurfaceToJpeg(cand.surface, sz[0], sz[1], safeQual, waitMs);
             } else {
-                jpg = pixelCopyWindowToJpeg(cand.window, tw, th, safeQual);
+                tried++;
+                jpg = pixelCopyWindowToJpeg(cand.window, sz[0], sz[1], safeQual, waitMs);
             }
             if (jpg != null && jpg.length > 200) {
                 return jpg;
             }
         }
         return null;
+    }
+
+    private static int[] computeScaledSize(int srcW, int srcH, int scalePct) {
+        double factor = scalePct / 100.0;
+        int dw = Math.max(1, (int) Math.round(srcW * factor));
+        int dh = Math.max(1, (int) Math.round(srcH * factor));
+        int minSide = Math.min(dw, dh);
+        if (minSide < 160 && Math.min(srcW, srcH) >= 160) {
+            double boost = 160.0 / Math.max(1, minSide);
+            dw = Math.min(srcW, (int) Math.round(dw * boost));
+            dh = Math.min(srcH, (int) Math.round(dh * boost));
+        }
+        return new int[]{Math.max(48, dw), Math.max(48, dh)};
+    }
+
+    private static boolean isLikelyBlankBitmap(Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return true;
+        int w = bmp.getWidth();
+        int h = bmp.getHeight();
+        if (w < 16 || h < 16) return true;
+
+        final int grid = 8;
+        int firstRgb = 0;
+        boolean hasFirst = false;
+        boolean allSame = true;
+        boolean allNearBlack = true;
+
+        for (int gy = 0; gy < grid; gy++) {
+            int y = ((gy * 2 + 1) * h) / (grid * 2);
+            if (y >= h) y = h - 1;
+            for (int gx = 0; gx < grid; gx++) {
+                int x = ((gx * 2 + 1) * w) / (grid * 2);
+                if (x >= w) x = w - 1;
+                int px = bmp.getPixel(x, y);
+                int r = (px >>> 16) & 0xFF;
+                int g = (px >>> 8) & 0xFF;
+                int b = px & 0xFF;
+                int rgb = px & 0x00FFFFFF;
+
+                if (r > 10 || g > 10 || b > 10) {
+                    allNearBlack = false;
+                }
+                if (!hasFirst) {
+                    firstRgb = rgb;
+                    hasFirst = true;
+                } else if (allSame) {
+                    int fr = (firstRgb >>> 16) & 0xFF;
+                    int fg = (firstRgb >>> 8) & 0xFF;
+                    int fb = firstRgb & 0xFF;
+                    if (Math.abs(r - fr) > 4 || Math.abs(g - fg) > 4 || Math.abs(b - fb) > 4) {
+                        allSame = false;
+                    }
+                }
+                if (!allNearBlack && !allSame) {
+                    return false;
+                }
+            }
+        }
+        return allNearBlack || allSame;
     }
 
     private void collectValidSurfaces(View v, List<CaptureCandidate> out) {
@@ -436,7 +508,7 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
         return best;
     }
 
-    private byte[] pixelCopySurfaceToJpeg(Surface surface, int w, int h, int quality) {
+    private byte[] pixelCopySurfaceToJpeg(Surface surface, int w, int h, int quality, long waitMs) {
         Bitmap bmp = null;
         try {
             bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -450,7 +522,9 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
                 }
             }, pixelCopyHandler);
 
-            if (latch.await(1800L, TimeUnit.MILLISECONDS) && status.get() == PixelCopy.SUCCESS) {
+            if (latch.await(waitMs, TimeUnit.MILLISECONDS)
+                    && status.get() == PixelCopy.SUCCESS
+                    && !isLikelyBlankBitmap(bmp)) {
                 ByteArrayOutputStream bos = new ByteArrayOutputStream(96 * 1024);
                 bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos);
                 return bos.toByteArray();
@@ -462,7 +536,7 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
         return null;
     }
 
-    private byte[] pixelCopyWindowToJpeg(Window win, int w, int h, int quality) {
+    private byte[] pixelCopyWindowToJpeg(Window win, int w, int h, int quality, long waitMs) {
         Bitmap bmp = null;
         try {
             bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -476,7 +550,9 @@ public final class BgKeeperModule implements IXposedHookLoadPackage {
                 }
             }, pixelCopyHandler);
 
-            if (latch.await(1800L, TimeUnit.MILLISECONDS) && status.get() == PixelCopy.SUCCESS) {
+            if (latch.await(waitMs, TimeUnit.MILLISECONDS)
+                    && status.get() == PixelCopy.SUCCESS
+                    && !isLikelyBlankBitmap(bmp)) {
                 ByteArrayOutputStream bos = new ByteArrayOutputStream(96 * 1024);
                 bmp.compress(Bitmap.CompressFormat.JPEG, quality, bos);
                 return bos.toByteArray();
